@@ -46,8 +46,9 @@ export function readEvent(db: DatabaseSync, id: string, includeDeleted = false):
 
 function eventValues(value: unknown) {
   const input = objectInput(value);
+  const code = textInput(input.eventCode, 'Event code', 40).toUpperCase();
   return {
-    event_code: textInput(input.eventCode, 'Event code', 40).toUpperCase(),
+    event_code: textInput(code, 'Event code', 40),
     name: textInput(input.name, 'Event name', 120),
     venue: textInput(input.venue, 'Venue', 160),
     category: textInput(input.category, 'Category', 60),
@@ -86,6 +87,7 @@ function updateEvent(db: DatabaseSync, id: string, rest: unknown) {
   return writeTransaction(db, () => {
     const event = readEvent(db, id);
     const values = eventValues({ ...publicEvent(event), ...input });
+    if (input.seatsAvailable !== undefined) validateCapacity(db, id, values.seats_available);
     eventWrite(() => db.prepare(`
       UPDATE events SET
         event_code = ?, name = ?, venue = ?, category = ?, date_time = ?, ticket_price_cents = ?,
@@ -102,12 +104,21 @@ function archiveEvent(db: DatabaseSync, id: string, timestamp: string) {
   if (result.changes === 0) throw new ApiError(404, 'EVENT_NOT_FOUND', 'Event not found.');
 }
 
+function validateCapacity(db: DatabaseSync, id: string, available: number) {
+  const confirmed = db.prepare(`
+    SELECT COALESCE(SUM(tickets), 0) AS count FROM bookings WHERE event_id = ? AND status = 'confirmed'
+  `).get(id) as { count: number };
+  if (available + confirmed.count > MAX_SEATS) {
+    invalid('Available seats plus outstanding reservations exceed the event inventory limit.');
+  }
+}
+
 function addSeats(db: DatabaseSync, id: string, input: unknown) {
   const seats = seatCount(objectInput(input).seats, 'Seats to add');
   return writeTransaction(db, () => {
     const event = readEvent(db, id);
     const available = event.seats_available + seats;
-    if (available > MAX_SEATS) invalid('Adding these seats exceeds the event inventory limit.');
+    validateCapacity(db, id, available);
     db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(available, id);
     return publicEvent({ ...event, seats_available: available });
   });

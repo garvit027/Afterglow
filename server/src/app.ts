@@ -2,6 +2,7 @@ import express from 'express';
 import type { ErrorRequestHandler } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { authenticate, authRoutes } from './auth.ts';
+import { bookingRoutes, bookTickets } from './bookings.ts';
 import { ApiError } from './errors.ts';
 import { eventRoutes } from './events.ts';
 
@@ -44,7 +45,9 @@ export function createApp({ db, jwtSecret, now = () => new Date() }: AppOptions)
   app.use('/api', express.json({ limit: '32kb' }));
   app.get('/api/health', (_request, response) => { response.json({ status: 'ok' }); });
   app.use('/api/auth', authRoutes(db, jwtSecret));
-  app.use('/api/events', authenticate(db, jwtSecret), eventRoutes(db, now));
+  const requireUser = authenticate(db, jwtSecret);
+  app.use('/api/events', requireUser, eventRoutes(db, now).post('/:id/book', bookTickets(db, now)));
+  app.use('/api/bookings', requireUser, bookingRoutes(db, now));
   app.use('/api', (_request, _response, next) => {
     next(new ApiError(404, 'NOT_FOUND', 'Route not found.'));
   });

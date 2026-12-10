@@ -13,7 +13,7 @@ Verified on December 10, 2026 with Node.js 24.14.1, npm 11.11.0, Playwright 1.64
 
 ## Browser
 
-`npm run test:e2e` passed eight tests against a separately seeded API and a real Chromium browser.
+`npm run test:e2e` passed ten tests against a separately seeded API and a real Chromium browser.
 
 - Registration, venue and price filtering, sign-out, and sign-in through the form.
 - Two-ticket booking, the displayed total, calendar file download, persisted history after reload, and cancellation.
@@ -23,8 +23,10 @@ Verified on December 10, 2026 with Node.js 24.14.1, npm 11.11.0, Playwright 1.64
 - Google authorization return to the intended movie checkout with a mocked consent flow.
 - Admin publication of a movie with runtime, title code, venue, and price.
 - Saving and removing curated movie picks, retaining them across reloads, and filtering to saved picks.
+- Opening studio stills and cast details before the third-party player loads, selecting another character image, and restoring keyboard focus after closing the preview.
+- Opening King's official title reveal and retaining the direct studio and video links when embedded media is blocked.
 
-A separate Chromium smoke check with the actual frontend and API used a mock consent page on a different origin to verify that OAuth cookies and the exchange work on a browser redirect. Live Google sign-in requires a configured Google OAuth client. Desktop and mobile screens were inspected in Chrome. See the [screenshots](screenshots/).
+A separate Chromium smoke check with the actual frontend and API used a mock consent page on a different origin to verify that OAuth cookies and the exchange work on a browser redirect. Live Google sign-in requires a configured Google OAuth client. The local production build decoded all four studio card images and loaded each official video to a playable state in Chromium. Desktop and mobile screens were inspected in Chrome. See the [screenshots](screenshots/).
 
 ## Build and contract
 

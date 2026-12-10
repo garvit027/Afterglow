@@ -19,7 +19,7 @@ An event has a generated ID, a unique event code, a name, a venue, a category, a
 
 The event row represents one bookable occurrence. A live event and a movie screening share inventory and cancellation rules. A movie screening can carry its runtime and a `titleCode` shared by its other showtimes. The movie catalog groups by this code while keeping each showtime's venue, price, and availability independent. Rows from earlier versions receive the `live` kind during database initialization.
 
-The cinema watchlist uses a curated set of film links, with saved IDs stored locally in the browser. Booking and seat counts come from the separate showtime records in SQLite.
+The cinema watchlist uses a typed catalog of credited studio imagery, cast details, and official video IDs, with saved film IDs stored locally in the browser. Film details open on a still. A Watch action loads the privacy-enhanced YouTube player and closing the preview removes it. Each film includes direct source links for when external media is unavailable. Bookable showtimes and seat counts come from SQLite.
 
 Discovery shows events that start in the future, ordered by start time. Sold-out events remain visible so users can see why booking is unavailable. Search combines supplied filters, with case-insensitive text matching and inclusive date and price bounds. The API interprets date-only bounds in UTC. The form sends the start or end of the selected day in the viewer's time zone as an explicit instant. Administrators can include past events in the management view.
 

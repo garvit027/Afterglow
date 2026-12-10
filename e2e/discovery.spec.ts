@@ -128,3 +128,41 @@ test('saves curated films across reloads without adding bookable showtimes', asy
   await expect(radar.getByText('No saved films yet', { exact: false })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Upcoming screenings' })).toBeVisible();
 });
+
+test('browses studio character stills and loads the official trailer only when requested', async ({ page }) => {
+  await page.route('https://www.youtube-nocookie.com/embed/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<title>Trailer player</title>' }),
+  );
+  await page.goto('/#movies');
+  const details = page.getByRole('button', { name: 'Film details for Dune: Part Three' });
+  await details.click();
+
+  const preview = page.getByRole('dialog', { name: 'Dune: Part Three' });
+  await expect(preview.locator('iframe')).toHaveCount(0);
+  await expect(preview.getByRole('region', { name: 'Featured cast' }).getByText('Zendaya')).toBeVisible();
+  const paul = preview.getByRole('region', { name: 'Film stills' }).getByRole('button', { name: /Timothée Chalamet as Paul Atreides/ });
+  await paul.click();
+  await expect(paul).toHaveAttribute('aria-pressed', 'true');
+
+  await preview.getByRole('button', { name: 'Watch trailer', exact: true }).click();
+  await expect(preview.locator('iframe')).toHaveAttribute('src', /^https:\/\/www\.youtube-nocookie\.com\/embed\/uJqaGLmZpGo\?/);
+  await expect(preview.getByRole('link', { name: /Open official video/ })).toHaveAttribute('href', 'https://www.youtube.com/watch?v=uJqaGLmZpGo');
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(details).toBeFocused();
+});
+
+test('keeps the official King title reveal accessible when artwork is unavailable', async ({ page }) => {
+  await page.route('https://staticassets.redchillies.com/**', (route) => route.abort());
+  await page.route('https://www.youtube-nocookie.com/embed/**', (route) => route.abort());
+  await page.goto('/#movies');
+  const king = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'King', exact: true }) });
+  await expect(king.getByRole('link', { name: /View official images for King/ })).toHaveAttribute('href', 'https://www.redchillies.com/movies/king');
+  await king.getByRole('button', { name: 'Watch title reveal for King' }).click();
+
+  const preview = page.getByRole('dialog', { name: 'King', exact: true });
+  await expect(preview.locator('iframe')).toHaveAttribute('src', /^https:\/\/www\.youtube-nocookie\.com\/embed\/Uu2QK9Z9X5E\?/);
+  await expect(preview.getByRole('link', { name: /Open official video/ })).toHaveAttribute('href', 'https://www.youtube.com/watch?v=Uu2QK9Z9X5E');
+  await preview.getByRole('button', { name: 'Close film preview' }).click();
+  await expect(preview).toHaveCount(0);
+});

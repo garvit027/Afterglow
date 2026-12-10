@@ -2,7 +2,9 @@
 
 Afterglow books **live events and movie screenings**. Live Events covers concerts, sports, theatre, and conferences. Movies groups screenings by film and lets guests choose a cinema and showtime before reserving tickets. Both support calendar downloads and booking history. Admins can publish and edit listings, add seats, and remove listings from discovery.
 
-**On your radar** is a curated movie watchlist featuring Avengers: Doomsday, Dune: Part Three, Ramayana: Rise of a Legend, and King. Save favourites in your browser or open a film's official page. [Disney](https://movies.disney.com/avengers-doomsday) · [Legendary](https://www.legendary.com/film/dune-part-three/) · [Sony Pictures](https://ramayanariseofalegend.com/synopsis/) · [Red Chillies Entertainment](https://www.redchillies.com/movies/king)
+**On your radar** is a curated movie watchlist featuring Avengers: Doomsday, Dune: Part Three, Ramayana: Rise of a Legend, and King. Open **Details** for studio stills, posters, and character artwork, or play the official video from the card. King uses Red Chillies Entertainment’s title reveal. Saved picks stay in your browser. [Disney](https://movies.disney.com/avengers-doomsday) · [Warner Bros.](https://www.dunemovie.com/gallery/) · [Sony Pictures](https://ramayanariseofalegend.com/synopsis/) · [Prime Focus Studios](https://www.primefocusstudios.com/news/rama-unveiled) · [Red Chillies Entertainment](https://www.redchillies.com/movies/king)
+
+The trailer player loads from YouTube on request. Each preview includes a direct link to the official upload and a link to the film site for visitors whose browser blocks embedded media. [Marvel Entertainment](https://www.youtube.com/watch?v=Wb8Tq_HD4E8) · [Warner Bros.](https://www.youtube.com/watch?v=uJqaGLmZpGo) · [World of Ramayana](https://www.youtube.com/watch?v=1zip1rNaNYs) · [Red Chillies Entertainment](https://www.youtube.com/watch?v=Uu2QK9Z9X5E)
 
 The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and file-backed SQLite on the backend. Tickets are reserved in an SQL transaction so competing bookings cannot oversell an event. Each booking keeps the total charged at reservation time.
 
@@ -86,6 +88,8 @@ Git history records failing backend specifications before their corresponding im
 
 ![Afterglow cinema home and personalised movie watchlist](docs/screenshots/movies.webp)
 
+![Film preview with an official movie still, trailer control, and featured cast](docs/screenshots/film-preview.webp)
+
 ![Grouped screenings with selectable showtimes](docs/screenshots/showtimes.webp)
 
 ### Checkout and booking management
@@ -104,7 +108,7 @@ Git history records failing backend specifications before their corresponding im
 
 OpenAI Codex assisted with the assessment in a primary chat and delegated work sessions for the API, frontend, technical specifications, Google sign-in, and movie screenings. Codex turned the brief into test cases, wrote and revised the implementation, drafted the OpenAPI contract, and drove browser verification. The Git co-author trailers mark AI-assisted commits. The original conversation messages are retained in [`prompts/`](prompts/) with local path and personal information redaction.
 
-OpenAI ImageGen generated the original artwork built into the demo. The live prompts requested a violet-lit concert hero and a six-photo event contact sheet. The cinema prompts requested an amber-lit theatre hero and three fictitious film stills. The watchlist prompt requested original conceptual imagery for the four selected titles, using a cosmic skyline, desert dunes, a lamplit riverside, and a rain-soaked city. The resulting visuals are optimized WebP assets in [`web/public/images/`](web/public/images/).
+OpenAI ImageGen generated the live-event and fictional screening artwork shipped with the demo, including the concert and theatre hero images. Codex sourced the film previews from the studios’ public promotional pages and verified official video and image URLs. The chat records include the earlier watchlist art exploration.
 
 ### Workflow reflection
 

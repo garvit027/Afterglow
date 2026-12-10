@@ -9,9 +9,17 @@ Afterglow is a React single-page application backed by an Express REST API. The 
 - Signed-in customers and administrators can discover events and book tickets. The API checks the current account for each protected request and requires administrator access for event creation, updates, deletion, and seat additions.
 - Booking history is scoped to the signed-in account. Cancellation requires booking ownership, including when the caller is an administrator.
 
+Google sign-in uses authorization code flow with PKCE, a browser-bound state challenge, and ID-token nonce verification. The provider verifies the ID token server-side and uses the Google subject as the external identifier. An identity record maps the provider and subject to an Afterglow account. Existing password accounts continue to use their password, including when a Google profile has a matching email. The callback returns to the app with a short-lived, single-use exchange cookie. Completing the exchange issues the same Afterglow session used by password sign-in. [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
+
+The provider interface owns authorization redirects and code verification. The exchange and account lookup are shared so another provider can be added without a separate booking-account model.
+
 ## Events and search
 
 An event has a generated ID, a unique event code, a name, a venue, a category, a starting instant, a ticket price, and an available-seat count. Optional description and artwork fields enrich the event display. The API stores starting instants in UTC, and the browser displays them in the viewer's time zone.
+
+The event row represents one bookable occurrence. A live event and a movie screening share inventory and cancellation rules. A movie screening can carry its runtime and a `titleCode` shared by its other showtimes. The movie catalog groups by this code while keeping each showtime's venue, price, and availability independent. Rows from earlier versions receive the `live` kind during database initialization.
+
+The cinema watchlist uses a curated set of film links, with saved IDs stored locally in the browser. Booking and seat counts come from the separate showtime records in SQLite.
 
 Discovery shows events that start in the future, ordered by start time. Sold-out events remain visible so users can see why booking is unavailable. Search combines supplied filters, with case-insensitive text matching and inclusive date and price bounds. The API interprets date-only bounds in UTC. The form sends the start or end of the selected day in the viewer's time zone as an explicit instant. Administrators can include past events in the management view.
 

@@ -1,6 +1,8 @@
 # Afterglow
 
-Afterglow is a full-stack event discovery and ticket booking app. Attendees can find upcoming events, reserve tickets, download a calendar entry, and manage bookings. Admins can publish and edit events, add seats, and remove events from the catalog.
+Afterglow books **live events and movie screenings**. Live Events covers concerts, sports, theatre, and conferences. Movies groups screenings by film and lets guests choose a cinema and showtime before reserving tickets. Both support calendar downloads and booking history. Admins can publish and edit listings, add seats, and remove listings from discovery.
+
+**On your radar** is a curated movie watchlist featuring Avengers: Doomsday, Dune: Part Three, Ramayana: Rise of a Legend, and King. Save favourites in your browser or open a film's official page. [Disney](https://movies.disney.com/avengers-doomsday) · [Legendary](https://www.legendary.com/film/dune-part-three/) · [Sony Pictures](https://ramayanariseofalegend.com/synopsis/) · [Red Chillies Entertainment](https://www.redchillies.com/movies/king)
 
 The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and file-backed SQLite on the backend. Tickets are reserved in an SQL transaction so competing bookings cannot oversell an event. Each booking keeps the total charged at reservation time.
 
@@ -17,7 +19,7 @@ npm run dev
 
 Open [Afterglow](http://127.0.0.1:5173). Vite proxies `/api` to Express on port 3000. The API health check is at [`/api/health`](http://127.0.0.1:3000/api/health). SQLite creates `server/data/afterglow.sqlite` on first use. To start without demo data, skip the seed command.
 
-The seed command adds six events dated relative to the day it runs and creates the demo accounts below for a local walkthrough. Repeat runs preserve existing bookings and seat counts. The sign-in dialog includes shortcuts for both accounts.
+The seed command adds six live events and six screenings across three films, dated relative to the day it runs. It also creates the demo accounts below. Run it again on an earlier installation to add the screenings while preserving existing bookings and seat counts. The sign-in dialog includes shortcuts for both accounts.
 
 | Role | Email | Password |
 | --- | --- | --- |
@@ -25,6 +27,20 @@ The seed command adds six events dated relative to the day it runs and creates t
 | Admin | `admin@afterglow.test` | `AfterglowAdmin123!` |
 
 Use the demo credentials only with a local demo database. Public registration always creates a guest account.
+
+### Enable Google sign-in
+
+1. Create a **Web application** OAuth client in Google Cloud and configure its consent screen. Add your Google account as a test user if the consent screen is in testing mode. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect)
+2. Register the exact authorized redirect URI. For the built local app, use `http://127.0.0.1:3000/api/auth/oauth/google/callback`. For Vite development, use `http://127.0.0.1:5173/api/auth/oauth/google/callback`.
+3. Add these values to `server/.env` alongside the existing `JWT_SECRET`. Use the URI that matches the frontend origin you open, and restart the API.
+
+   ```dotenv
+   GOOGLE_CLIENT_ID=your-web-client-id.apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=your-web-client-secret
+   GOOGLE_REDIRECT_URI=http://127.0.0.1:3000/api/auth/oauth/google/callback
+   ```
+
+The sign-in dialog shows Google when the provider is configured. Google accounts receive the customer role. If a password account already uses the same email address, sign in with your password. For deployment use an HTTPS callback on your app’s public origin and keep the client secret on the server. [Google OAuth web server flow](https://developers.google.com/identity/protocols/oauth2/web-server)
 
 ### Run the services separately
 
@@ -62,9 +78,15 @@ Git history records failing backend specifications before their corresponding im
 
 ## Screenshots
 
-### Event discovery
+### Live event discovery
 
 ![Afterglow event catalog on desktop](docs/screenshots/catalog.webp)
+
+### Movies and showtimes
+
+![Afterglow cinema home and personalised movie watchlist](docs/screenshots/movies.webp)
+
+![Grouped screenings with selectable showtimes](docs/screenshots/showtimes.webp)
 
 ### Checkout and booking management
 
@@ -80,9 +102,9 @@ Git history records failing backend specifications before their corresponding im
 
 ## My AI Usage
 
-OpenAI Codex assisted with the assessment in a primary chat and three delegated work sessions for the API, frontend, and technical specifications. Codex turned the brief into test cases, wrote and revised the implementation, drafted the OpenAPI contract, and drove browser verification. The Git co-author trailers mark AI-assisted commits. The original conversation messages are retained in [`prompts/`](prompts/) with local path and personal information redaction.
+OpenAI Codex assisted with the assessment in a primary chat and delegated work sessions for the API, frontend, technical specifications, Google sign-in, and movie screenings. Codex turned the brief into test cases, wrote and revised the implementation, drafted the OpenAPI contract, and drove browser verification. The Git co-author trailers mark AI-assisted commits. The original conversation messages are retained in [`prompts/`](prompts/) with local path and personal information redaction.
 
-OpenAI ImageGen generated the original event artwork built into the demo. One prompt asked for a panoramic violet-lit concert with low-light space for the headline. The other requested a six-photo editorial contact sheet depicting a synthwave set, outdoor festival, basketball game, stage performance, design talk, and drum-and-bass session. The resulting visuals were prepared as optimized WebP assets in [`web/public/images/`](web/public/images/).
+OpenAI ImageGen generated the original artwork built into the demo. The live prompts requested a violet-lit concert hero and a six-photo event contact sheet. The cinema prompts requested an amber-lit theatre hero and three fictitious film stills. The watchlist prompt requested original conceptual imagery for the four selected titles, using a cosmic skyline, desert dunes, a lamplit riverside, and a rain-soaked city. The resulting visuals are optimized WebP assets in [`web/public/images/`](web/public/images/).
 
 ### Workflow reflection
 

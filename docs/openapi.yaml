@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Afterglow Ticket Booking API
-  version: 1.0.0
+  version: 1.1.0
   description: |
-    Discover upcoming events, reserve tickets, and manage reservations.
+    Discover live events and movie screenings, reserve tickets, and manage reservations.
     Operations under Events and Bookings require a bearer token from registration
     or login. Event mutations are restricted to administrators.
 servers:
@@ -121,6 +121,142 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/auth/providers:
+    get:
+      tags: [Authentication]
+      summary: List enabled sign-in providers
+      operationId: listSignInProviders
+      security: []
+      responses:
+        '200':
+          description: Enabled providers. The array is empty when external sign-in is unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id:
+                          type: string
+                          example: google
+                        name:
+                          type: string
+                          example: Google
+
+  /api/auth/oauth/google:
+    get:
+      tags: [Authentication]
+      summary: Start Google sign-in in the browser
+      description: Begins authorization code flow and sets a browser-bound OAuth cookie.
+      operationId: startGoogleSignIn
+      security: []
+      responses:
+        '302':
+          description: Redirect to Google's authorization endpoint.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+            Set-Cookie:
+              schema:
+                type: string
+        '404':
+          description: Google sign-in is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/oauth/google/callback:
+    get:
+      tags: [Authentication]
+      summary: Complete Google authorization
+      operationId: completeGoogleSignIn
+      description: |
+        Validates the browser state, exchanges the authorization code, and verifies the Google ID token.
+        It returns the browser to the app with a single-use session exchange cookie on success.
+      security: []
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: error
+          in: query
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirect to the application. An error code in the fragment identifies a failed sign-in.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            Set-Cookie:
+              schema:
+                type: string
+        '404':
+          description: Google sign-in is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/oauth/exchange:
+    post:
+      tags: [Authentication]
+      summary: Exchange the browser's single-use OAuth ticket for a session
+      description: Requires the HttpOnly exchange cookie and same-origin browser request.
+      operationId: exchangeOAuthSession
+      security: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uri
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Send an empty JSON object.
+      responses:
+        '200':
+          $ref: '#/components/responses/AuthSession'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: The exchange cookie is missing, expired, or already used.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: External sign-in is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
   /api/events:
     get:
       tags: [Events]
@@ -132,6 +268,7 @@ paths:
         - $ref: '#/components/parameters/Name'
         - $ref: '#/components/parameters/Venue'
         - $ref: '#/components/parameters/Category'
+        - $ref: '#/components/parameters/ListingKind'
         - $ref: '#/components/parameters/From'
         - $ref: '#/components/parameters/To'
         - $ref: '#/components/parameters/MinimumPrice'
@@ -192,6 +329,7 @@ paths:
         - $ref: '#/components/parameters/Name'
         - $ref: '#/components/parameters/Venue'
         - $ref: '#/components/parameters/Category'
+        - $ref: '#/components/parameters/ListingKind'
         - $ref: '#/components/parameters/From'
         - $ref: '#/components/parameters/To'
         - $ref: '#/components/parameters/MinimumPrice'
@@ -229,6 +367,7 @@ paths:
         Administrator access required. Only supplied event fields are updated.
         seatsAvailable sets the number of currently available tickets. Available seats
         and seats on confirmed bookings together must stay within 1,000,000.
+        Changing a screening to a live event clears its movie metadata.
       operationId: updateEvent
       requestBody:
         required: true
@@ -463,6 +602,12 @@ components:
       schema:
         $ref: '#/components/schemas/SearchText'
       example: Concert
+    ListingKind:
+      name: kind
+      in: query
+      description: Include only live events or only movie screenings.
+      schema:
+        $ref: '#/components/schemas/ListingKind'
     From:
       name: from
       in: query
@@ -674,6 +819,9 @@ components:
         token:
           type: string
           description: JWT to send as Authorization bearer credentials.
+    ListingKind:
+      type: string
+      enum: [live, movie]
     CreateEventRequest:
       allOf:
         - $ref: '#/components/schemas/EventFields'
@@ -709,6 +857,19 @@ components:
           type: string
           minLength: 1
           maxLength: 60
+        kind:
+          $ref: '#/components/schemas/ListingKind'
+          description: Listing type. Defaults to live when creating a listing without a type.
+        titleCode:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 40
+          description: Movie-only code shared by screenings of the same film. Trimmed and normalized to uppercase. Null clears it.
+        runtimeMinutes:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 600
+          description: Movie-only duration. Null clears it.
         dateTime:
           $ref: '#/components/schemas/Timestamp'
           description: Event start time, including timezone. Returned in UTC.
@@ -727,7 +888,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/EventFields'
         - type: object
-          required: [id, eventCode, name, venue, category, dateTime, ticketPrice, seatsAvailable]
+          required: [id, eventCode, name, venue, category, kind, dateTime, ticketPrice, seatsAvailable]
           properties:
             id:
               $ref: '#/components/schemas/Id'
@@ -738,6 +899,10 @@ components:
               type: string
             imageKey:
               type: string
+            titleCode:
+              type: string
+            runtimeMinutes:
+              type: integer
     Booking:
       type: object
       required: [id, eventId, tickets, totalPrice, bookedAt, status, event]

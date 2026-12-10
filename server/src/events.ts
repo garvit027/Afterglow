@@ -44,6 +44,11 @@ export function readEvent(db: DatabaseSync, id: string, includeDeleted = false):
   return event;
 }
 
+export function setEventAvailability(db: DatabaseSync, event: EventRow, seatsAvailable: number) {
+  db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(seatsAvailable, event.id);
+  return publicEvent({ ...event, seats_available: seatsAvailable });
+}
+
 function eventValues(value: unknown) {
   const input = objectInput(value);
   const code = textInput(input.eventCode, 'Event code', 40).toUpperCase();
@@ -119,8 +124,7 @@ function addSeats(db: DatabaseSync, id: string, input: unknown) {
     const event = readEvent(db, id);
     const available = event.seats_available + seats;
     validateCapacity(db, id, available);
-    db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(available, id);
-    return publicEvent({ ...event, seats_available: available });
+    return setEventAvailability(db, event, available);
   });
 }
 

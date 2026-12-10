@@ -4,7 +4,7 @@ import { Router } from 'express';
 import type { RequestHandler } from 'express';
 import { writeTransaction } from './database.ts';
 import { ApiError } from './errors.ts';
-import { publicEvent, readEvent } from './events.ts';
+import { publicEvent, readEvent, setEventAvailability } from './events.ts';
 import type { EventRow } from './events.ts';
 import { objectInput, seatCount } from './input.ts';
 
@@ -56,13 +56,12 @@ export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{
         booked_at: timestamp,
         status: 'confirmed',
       };
-      db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(available, event.id);
+      const updatedEvent = setEventAvailability(db, event, available);
       db.prepare(`
         INSERT INTO bookings (id, user_id, event_id, tickets, total_price_cents, booked_at, status)
         VALUES (?, ?, ?, ?, ?, ?, ?)
       `).run(booking.id, booking.user_id, booking.event_id, tickets, booking.total_price_cents, timestamp, booking.status);
 
-      const updatedEvent = publicEvent({ ...event, seats_available: available });
       return { booking: publicBooking(booking, updatedEvent), event: updatedEvent };
     });
     response.status(201).json(result);
@@ -95,9 +94,7 @@ function cancelBooking(db: DatabaseSync, id: string, userId: string, now: () => 
     requireFutureEvent(event, now().toISOString());
     const available = event.seats_available + booking.tickets;
     db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(id);
-    db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(available, event.id);
-
-    const updatedEvent = publicEvent({ ...event, seats_available: available });
+    const updatedEvent = setEventAvailability(db, event, available);
     return { booking: publicBooking({ ...booking, status: 'cancelled' }, updatedEvent), event: updatedEvent };
   });
 }

@@ -1,0 +1,48 @@
+# Architecture and acceptance criteria
+
+Afterglow is a React single-page application backed by an Express REST API. The browser handles discovery, booking forms, and event management. The API authorizes requests, validates input, and applies inventory changes to SQLite. The local database stores accounts, events, and booking history across restarts.
+
+## Identity and access
+
+- Registration creates a customer account. Administrator accounts are provisioned on the server.
+- Passwords are salted and hashed with scrypt. Sign-in uses the normalized email address and returns an HS256 JWT with an eight-hour expiration. The browser sends it as an `Authorization: Bearer` header on protected routes.
+- Signed-in customers and administrators can discover events and book tickets. The API checks the current account for each protected request and requires administrator access for event creation, updates, deletion, and seat additions.
+- Booking history is scoped to the signed-in account. Cancellation requires booking ownership, including when the caller is an administrator.
+
+## Events and search
+
+An event has a generated ID, a unique event code, a name, a venue, a category, a starting instant, a ticket price, and an available-seat count. Optional description and artwork fields enrich the event display. The API stores starting instants in UTC, and the browser displays them in the viewer's time zone.
+
+Discovery shows events that start in the future, ordered by start time. Sold-out events remain visible so users can see why booking is unavailable. Search combines supplied filters, with case-insensitive text matching and inclusive date and price bounds. The API interprets date-only bounds in UTC. The form sends the start or end of the selected day in the viewer's time zone as an explicit instant. Administrators can include past events in the management view.
+
+Event deletion removes the event from discovery and prevents new bookings. Existing booking records and their event association are retained. The event's code remains reserved, and owners can still cancel eligible bookings before the event starts.
+
+## Inventory and booking
+
+1. Booking requires a positive whole ticket count. Within one database transaction, the API checks the event start and current availability, subtracts the requested seats, and writes a confirmed booking.
+2. Each booking records its owner, event, ticket count, total price, timestamp, and status. Money calculations use integer cents, and the recorded total is preserved when the event price changes.
+3. Cancellation requires a confirmed booking owned by the caller and an event that still starts in the future. One transaction marks the booking cancelled and restores exactly its ticket count. A second attempt leaves the booking and inventory unchanged.
+4. The administrator's **Add seats** action increments current availability. Setting availability through an event update assigns a new current count. The API caps the sum of available seats and seats on confirmed bookings at one million, leaving enough capacity for every eligible cancellation.
+5. SQLite enforces event-code uniqueness and foreign keys. Inventory writes acquire the SQLite writer lock with `BEGIN IMMEDIATE` before reading availability, so competing requests cannot reserve the same seats. The browser updates availability from the API response and displays a recoverable error when a request is rejected.
+
+## Acceptance and verification
+
+### Account and authorization
+
+- A user can register, sign in, sign out, and use a valid token to reach protected routes.
+- Invalid credentials, expired tokens, and missing tokens are rejected. A customer cannot invoke administrator operations or cancel another user's booking.
+
+### Discovery and event management
+
+- The event catalog works on desktop and mobile and offers text, category, date, and price filters.
+- An administrator can create an event, edit its details, add inventory, and remove the event. Creating or updating a duplicate event code fails with a specific error.
+- Listing and search omit events that have already started. Booking controls are disabled for sold-out events and events that have started.
+
+### Booking and cancellation
+
+- Choosing a valid ticket quantity displays the expected total, confirms the booking, reduces availability, and adds the booking to **My Bookings**.
+- Zero, fractional, excessive, and invalid ticket counts fail without changing inventory. Booking an event at or after its start also fails.
+- An eligible booking can be cancelled once. Cancelled bookings remain in the history and release their seats. Another user's cancellation attempt and an attempt after the start leave both records unchanged.
+- Pricing remains stable for recorded bookings. Concurrent requests and reopening the SQLite file are covered by backend tests.
+
+The [OpenAPI contract](openapi.yaml) gives request shapes, response codes, filters, and authorization requirements. The [backend tests](../server/test/) exercise the API and database together. The [README](../README.md) gives local setup and the verification commands.

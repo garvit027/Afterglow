@@ -1,0 +1,777 @@
+openapi: 3.1.0
+info:
+  title: Afterglow Ticket Booking API
+  version: 1.0.0
+  description: |
+    Discover upcoming events, reserve tickets, and manage reservations.
+    Operations under Events and Bookings require a bearer token from registration
+    or login. Event mutations are restricted to administrators.
+servers:
+  - url: /
+    description: Same-origin deployment or frontend proxy.
+  - url: http://127.0.0.1:3000
+    description: Local development API.
+tags:
+  - name: System
+  - name: Authentication
+  - name: Events
+  - name: Bookings
+security:
+  - bearerAuth: []
+
+paths:
+  /api/health:
+    get:
+      tags: [System]
+      summary: Check API health
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: API is responding.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    const: ok
+
+  /api/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register a customer
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              name: Avery Rivera
+              email: avery@example.com
+              password: fresh-long-password
+      responses:
+        '201':
+          $ref: '#/components/responses/AuthSession'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: A user is already registered with this email.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: EMAIL_IN_USE
+                  message: That email is already registered.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Sign in
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/AuthSession'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: The email or password was rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Email or password is incorrect.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/auth/me:
+    get:
+      tags: [Authentication]
+      summary: Get the signed-in user
+      operationId: getCurrentUser
+      responses:
+        '200':
+          description: The account associated with the bearer token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/events:
+    get:
+      tags: [Events]
+      summary: List upcoming events
+      operationId: listEvents
+      description: Returns upcoming events in start-time order. The search filters are optional.
+      parameters:
+        - $ref: '#/components/parameters/Keyword'
+        - $ref: '#/components/parameters/Name'
+        - $ref: '#/components/parameters/Venue'
+        - $ref: '#/components/parameters/Category'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/MinimumPrice'
+        - $ref: '#/components/parameters/MaximumPrice'
+        - $ref: '#/components/parameters/IncludePast'
+      responses:
+        '200':
+          $ref: '#/components/responses/EventList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Events]
+      summary: Create an event
+      description: Administrator access required.
+      operationId: createEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventRequest'
+            example:
+              eventCode: AFTERGLOW-NIGHTS
+              name: Afterglow Nights
+              venue: Meridian Hall
+              category: Concert
+              dateTime: '2028-06-16T19:30:00-04:00'
+              ticketPrice: 58.50
+              seatsAvailable: 120
+      responses:
+        '201':
+          $ref: '#/components/responses/Event'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/DuplicateEventCode'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/events/search:
+    get:
+      tags: [Events]
+      summary: Search and filter events
+      operationId: searchEvents
+      description: |
+        Supplied filters are combined with AND. Results are ordered by start time.
+        The start and price range bounds are inclusive. Supply each filter once.
+      parameters:
+        - $ref: '#/components/parameters/Keyword'
+        - $ref: '#/components/parameters/Name'
+        - $ref: '#/components/parameters/Venue'
+        - $ref: '#/components/parameters/Category'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/MinimumPrice'
+        - $ref: '#/components/parameters/MaximumPrice'
+        - $ref: '#/components/parameters/IncludePast'
+      responses:
+        '200':
+          $ref: '#/components/responses/EventList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/events/{id}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Events]
+      summary: Get an event
+      description: Returns a catalog event by ID, including events that have started.
+      operationId: getEvent
+      responses:
+        '200':
+          $ref: '#/components/responses/Event'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+    put:
+      tags: [Events]
+      summary: Update an event
+      description: |
+        Administrator access required. Only supplied event fields are updated.
+        seatsAvailable sets the number of currently available tickets. Available seats
+        and seats on confirmed bookings together must stay within 1,000,000.
+      operationId: updateEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEventRequest'
+            example:
+              ticketPrice: 62.00
+      responses:
+        '200':
+          $ref: '#/components/responses/Event'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+        '409':
+          $ref: '#/components/responses/DuplicateEventCode'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+    delete:
+      tags: [Events]
+      summary: Delete an event
+      description: |
+        Administrator access required. Removes the event from discovery and
+        preserves booking history and the event code.
+      operationId: deleteEvent
+      responses:
+        '204':
+          description: Event deleted. No response body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+
+  /api/events/{id}/book:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [Bookings]
+      summary: Reserve tickets
+      operationId: bookEvent
+      description: |
+        Reserves a positive whole ticket count for an upcoming event. The stored
+        total uses the ticket price at the instant of booking.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tickets]
+              properties:
+                tickets:
+                  $ref: '#/components/schemas/PositiveCount'
+            example:
+              tickets: 2
+      responses:
+        '201':
+          $ref: '#/components/responses/BookingChange'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+        '409':
+          description: The event has started or has fewer seats than requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                insufficientSeats:
+                  value:
+                    error:
+                      code: INSUFFICIENT_SEATS
+                      message: There are too few seats available.
+                eventStarted:
+                  value:
+                    error:
+                      code: EVENT_STARTED
+                      message: This event has already started.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/events/{id}/add-seats:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [Events]
+      summary: Add seats to an event
+      description: |
+        Administrator access required. Increases availability by the supplied count.
+        Available seats and seats on confirmed bookings together must stay within 1,000,000.
+      operationId: addSeats
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seats]
+              properties:
+                seats:
+                  $ref: '#/components/schemas/PositiveCount'
+            example:
+              seats: 50
+      responses:
+        '200':
+          $ref: '#/components/responses/Event'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/bookings/me:
+    get:
+      tags: [Bookings]
+      summary: List the signed-in user's bookings
+      operationId: listMyBookings
+      responses:
+        '200':
+          description: Confirmed and cancelled bookings for the signed-in user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bookings]
+                properties:
+                  bookings:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/bookings/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      tags: [Bookings]
+      summary: Cancel a booking and return its seats
+      operationId: cancelBooking
+      description: |
+        Only the booking owner may cancel it. It must be confirmed and the event
+        must start in the future.
+      responses:
+        '200':
+          $ref: '#/components/responses/BookingChange'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/BookingNotFound'
+        '409':
+          description: The event has started or the booking has already been cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyCancelled:
+                  value:
+                    error:
+                      code: BOOKING_ALREADY_CANCELLED
+                      message: This booking has already been cancelled.
+                eventStarted:
+                  value:
+                    error:
+                      code: EVENT_STARTED
+                      message: This event has already started.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: A token issued by Afterglow, valid for eight hours.
+
+  parameters:
+    EventId:
+      name: id
+      in: path
+      required: true
+      description: The event ID.
+      schema:
+        $ref: '#/components/schemas/Id'
+    BookingId:
+      name: id
+      in: path
+      required: true
+      description: The booking ID.
+      schema:
+        $ref: '#/components/schemas/Id'
+    Keyword:
+      name: q
+      in: query
+      description: Case-insensitive substring across event names, venues, categories, and codes.
+      schema:
+        $ref: '#/components/schemas/SearchText'
+    Name:
+      name: name
+      in: query
+      description: Case-insensitive substring in the event name.
+      schema:
+        $ref: '#/components/schemas/SearchText'
+    Venue:
+      name: venue
+      in: query
+      description: Case-insensitive substring in the venue.
+      schema:
+        $ref: '#/components/schemas/SearchText'
+    Category:
+      name: category
+      in: query
+      description: Case-insensitive exact event category.
+      schema:
+        $ref: '#/components/schemas/SearchText'
+      example: Concert
+    From:
+      name: from
+      in: query
+      description: Earliest start, inclusive. A date alone begins at midnight UTC.
+      schema:
+        $ref: '#/components/schemas/SearchDate'
+      example: '2028-06-01'
+    To:
+      name: to
+      in: query
+      description: Latest start, inclusive. A date alone ends at 23:59:59.999 UTC.
+      schema:
+        $ref: '#/components/schemas/SearchDate'
+      example: '2028-06-30'
+    MinimumPrice:
+      name: minPrice
+      in: query
+      description: Minimum ticket price in USD, inclusive.
+      schema:
+        $ref: '#/components/schemas/Price'
+    MaximumPrice:
+      name: maxPrice
+      in: query
+      description: Maximum ticket price in USD, inclusive.
+      schema:
+        $ref: '#/components/schemas/Price'
+    IncludePast:
+      name: includePast
+      in: query
+      description: Include past events. Setting this to true requires administrator access.
+      schema:
+        type: boolean
+        default: false
+
+  responses:
+    AuthSession:
+      description: A signed-in session.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthSession'
+    EventList:
+      description: Matching events.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [events]
+            properties:
+              events:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Event'
+    Event:
+      description: Event details and current ticket availability.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [event]
+            properties:
+              event:
+                $ref: '#/components/schemas/Event'
+    BookingChange:
+      description: The booking and resulting event availability.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [booking, event]
+            properties:
+              booking:
+                $ref: '#/components/schemas/Booking'
+              event:
+                $ref: '#/components/schemas/Event'
+    ValidationError:
+      description: The request failed validation. Code VALIDATION_ERROR.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: A valid bearer token is required. Code AUTH_REQUIRED.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The current account lacks access to this operation. Code FORBIDDEN.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    EventNotFound:
+      description: No matching event is available. Code EVENT_NOT_FOUND.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BookingNotFound:
+      description: No matching booking exists. Code BOOKING_NOT_FOUND.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    DuplicateEventCode:
+      description: An event already uses this event code. Code EVENT_CODE_IN_USE.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: The JSON body exceeds 32 KiB. Code PAYLOAD_TOO_LARGE.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Id:
+      type: string
+      format: uuid
+    Timestamp:
+      type: string
+      format: date-time
+      description: Timestamp with seconds, optional milliseconds, and an explicit timezone.
+    SearchText:
+      type: string
+      maxLength: 160
+    SearchDate:
+      anyOf:
+        - type: string
+          format: date
+        - $ref: '#/components/schemas/Timestamp'
+    CurrencyAmount:
+      type: number
+      minimum: 0
+      multipleOf: 0.01
+      description: An amount in USD with at most two decimal places.
+    Price:
+      $ref: '#/components/schemas/CurrencyAmount'
+      maximum: 1000000
+    AvailableSeats:
+      type: integer
+      minimum: 0
+      maximum: 1000000
+    PositiveCount:
+      type: integer
+      minimum: 1
+      maximum: 1000000
+    Name:
+      type: string
+      minLength: 1
+      maxLength: 100
+    Email:
+      type: string
+      format: email
+      maxLength: 254
+      description: Email addresses are matched case-insensitively.
+    Password:
+      type: string
+      format: password
+      minLength: 8
+      maxLength: 128
+      writeOnly: true
+    RegisterRequest:
+      type: object
+      description: Registration always creates a customer.
+      required: [name, email, password]
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        email:
+          $ref: '#/components/schemas/Email'
+        password:
+          $ref: '#/components/schemas/Password'
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          $ref: '#/components/schemas/Email'
+        password:
+          $ref: '#/components/schemas/Password'
+    User:
+      type: object
+      required: [id, name, email, role]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          $ref: '#/components/schemas/Name'
+        email:
+          $ref: '#/components/schemas/Email'
+        role:
+          type: string
+          enum: [user, admin]
+    AuthSession:
+      type: object
+      required: [user, token]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        token:
+          type: string
+          description: JWT to send as Authorization bearer credentials.
+    CreateEventRequest:
+      allOf:
+        - $ref: '#/components/schemas/EventFields'
+        - required: [eventCode, name, venue, category, dateTime, ticketPrice, seatsAvailable]
+    UpdateEventRequest:
+      allOf:
+        - $ref: '#/components/schemas/EventFields'
+        - type: object
+          properties:
+            description:
+              type: [string, 'null']
+              description: A null or empty string clears the stored description.
+            imageKey:
+              type: [string, 'null']
+              description: A null or empty string clears the stored artwork key.
+    EventFields:
+      type: object
+      properties:
+        eventCode:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Event codes are normalized to uppercase and compared for uniqueness.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        venue:
+          type: string
+          minLength: 1
+          maxLength: 160
+        category:
+          type: string
+          minLength: 1
+          maxLength: 60
+        dateTime:
+          $ref: '#/components/schemas/Timestamp'
+          description: Event start time, including timezone. Returned in UTC.
+        ticketPrice:
+          $ref: '#/components/schemas/Price'
+        seatsAvailable:
+          $ref: '#/components/schemas/AvailableSeats'
+        description:
+          type: [string, 'null']
+          maxLength: 1500
+        imageKey:
+          type: [string, 'null']
+          maxLength: 80
+          description: Artwork key resolved by the Afterglow app.
+    Event:
+      allOf:
+        - $ref: '#/components/schemas/EventFields'
+        - type: object
+          required: [id, eventCode, name, venue, category, dateTime, ticketPrice, seatsAvailable]
+          properties:
+            id:
+              $ref: '#/components/schemas/Id'
+            isDeleted:
+              const: true
+              description: Present in booking history for a deleted event.
+            description:
+              type: string
+            imageKey:
+              type: string
+    Booking:
+      type: object
+      required: [id, eventId, tickets, totalPrice, bookedAt, status, event]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        eventId:
+          $ref: '#/components/schemas/Id'
+        tickets:
+          $ref: '#/components/schemas/PositiveCount'
+        totalPrice:
+          $ref: '#/components/schemas/CurrencyAmount'
+          description: Stored total based on the ticket price at the time of booking.
+        bookedAt:
+          type: string
+          format: date-time
+          description: Reservation timestamp in UTC.
+        status:
+          type: string
+          enum: [confirmed, cancelled]
+        event:
+          $ref: '#/components/schemas/Event'
+          description: Current event details, including archived events referenced by a booking.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable error code.
+            message:
+              type: string
+              description: Human-readable explanation.

@@ -115,7 +115,11 @@ test('rolls back inventory when recording a booking fails', async (t) => {
       SELECT RAISE(ABORT, 'Injected storage failure');
     END;
   `);
-  assert.equal((await book(2)).status, 500);
+  const errors = t.mock.method(console, 'error', () => {});
+  const result = await book(2);
+  assert.equal(result.status, 500);
+  assert.equal(result.body.error.code, 'INTERNAL_ERROR');
+  assert.equal(errors.mock.callCount(), 1);
   assert.equal((await api(eventPath, { token: guest })).body.event.seatsAvailable, event.seatsAvailable);
   assert.deepEqual((await api('/bookings/me', { token: guest })).body, { bookings: [] });
 });

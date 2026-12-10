@@ -31,13 +31,13 @@ function publicUser({ id, name, email, role }: UserRow): User {
   return { id, name, email, role };
 }
 
-function emailInput(value: unknown) {
+export function emailInput(value: unknown) {
   const email = textInput(value, 'Email', 254).toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) invalid('Enter a valid email address.');
   return email;
 }
 
-function passwordInput(value: unknown) {
+export function passwordInput(value: unknown) {
   if (typeof value !== 'string' || value.length < 8 || value.length > 128) {
     invalid('Password must contain 8 to 128 characters.');
   }

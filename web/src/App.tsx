@@ -7,6 +7,7 @@ import { Catalog, Hero } from './Catalog';
 import { catalogKinds, catalogModes, defaultKind, kindForView } from './catalogModes';
 import { AuthDialog, BookDialog, ConfirmationDialog, ConfirmDialog, EventEditor, SeatsDialog } from './Dialogs';
 import { localInputDate, remaining } from './format';
+import { MovieRadar } from './MovieRadar';
 import { filterPreview } from './preview';
 import { oauthCallback, oauthErrorMessage, readView, storeSignInIntent, takeSignInIntent } from './oauth';
 import type { SignInIntent, View } from './oauth';
@@ -360,6 +361,7 @@ export function App() {
         {kind ? (
           <>
             <Hero kind={kind} spotlight={spotlight} onExplore={scrollToCatalog} onBook={openBooking} />
+            {kind === 'movie' && <MovieRadar />}
             <Catalog
               key={kind}
               kind={kind}

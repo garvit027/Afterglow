@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Asterisk, CalendarDays, LayoutDashboard, LogOut, Ticket, UserRound, X } from 'lucide-react';
+import { ArrowUpRight, Asterisk, LayoutDashboard, LogOut, Ticket, UserRound, X } from 'lucide-react';
 import { AccessRequired, BookingsPage, ManagePage } from './AccountPages';
 import { api, ApiError, emptyFilters } from './api';
-import type { Booking, EventInput, Filters, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, EventInput, EventKind, Filters, Session, TicketEvent } from './api';
 import { Catalog, Hero } from './Catalog';
+import { catalogKinds, catalogModes, defaultKind, kindForView } from './catalogModes';
 import { AuthDialog, BookDialog, ConfirmationDialog, ConfirmDialog, EventEditor, SeatsDialog } from './Dialogs';
 import { localInputDate, remaining } from './format';
 import { filterPreview } from './preview';
+import { oauthCallback, oauthErrorMessage, readView, storeSignInIntent, takeSignInIntent } from './oauth';
+import type { SignInIntent, View } from './oauth';
 
-type View = 'discover' | 'bookings' | 'manage';
 type Modal =
-  | { type: 'auth'; mode: 'signin' | 'register'; eventCode?: string }
+  | { type: 'auth'; mode: 'signin' | 'register'; eventCode?: string; initialError?: string }
   | { type: 'book'; event: TicketEvent }
   | { type: 'confirmed' | 'cancel'; booking: Booking }
   | { type: 'edit'; event?: TicketEvent }
@@ -25,11 +27,6 @@ function readSession(): Session | null {
   } catch {
     return null;
   }
-}
-
-function readView(): View {
-  const hash = window.location.hash.slice(1);
-  return hash === 'bookings' || hash === 'manage' ? hash : 'discover';
 }
 
 function useCollection<T>(
@@ -67,7 +64,10 @@ function Logo() {
 export function App() {
   const [session, setSession] = useState(readSession);
   const [view, setView] = useState(readView);
-  const [filters, setFilters] = useState<Filters>(emptyFilters);
+  const [filtersByKind, setFilters] = useState<Record<EventKind, Filters>>({ live: emptyFilters, movie: emptyFilters });
+  const [oauthReturn, setOAuthReturn] = useState(oauthCallback);
+  const [finishingOAuth, setFinishingOAuth] = useState(() => Boolean(oauthCallback()));
+  const handledReturn = useRef(false);
   const [searchReset, setSearchReset] = useState(0);
   const [modal, setModal] = useState<Modal | null>(null);
   const [notice, setNotice] = useState('');
@@ -75,10 +75,18 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const token = session?.token;
   const admin = session?.user.role === 'admin';
+  const kind = kindForView(view);
+  const filters = filtersByKind[kind ?? defaultKind];
 
   useEffect(() => {
     function handleHashChange() {
-      setView(readView());
+      const callback = oauthCallback();
+      if (callback) {
+        handledReturn.current = false;
+        setOAuthReturn(callback);
+      } else {
+        setView(readView());
+      }
       window.scrollTo(0, 0);
     }
     window.addEventListener('hashchange', handleHashChange);
@@ -128,29 +136,36 @@ export function App() {
 
   const activeFilters = view === 'manage' ? emptyFilters : filters;
   const loadEvents = useCallback(
-    async (signal: AbortSignal) => (await api.getEvents(token!, activeFilters, signal, view === 'manage')).events,
-    [token, activeFilters, view],
+    async (signal: AbortSignal) => (await api.getEvents(token!, activeFilters, {
+      signal, includePast: view === 'manage', kind,
+    })).events,
+    [token, activeFilters, view, kind],
   );
   const loadBookings = useCallback(
     async (signal: AbortSignal) => (await api.getBookings(token!, signal)).bookings,
     [token],
   );
-  const events = useCollection(Boolean(token && (view === 'discover' || (view === 'manage' && admin))), loadEvents, handleError);
+  const events = useCollection(Boolean(token && (kind || (view === 'manage' && admin))), loadEvents, handleError);
   const bookings = useCollection(Boolean(token && view === 'bookings'), loadBookings, handleError);
-  const displayedEvents = session ? events.items : filterPreview(filters);
-  const spotlight = displayedEvents.find((event) =>
-    event.imageKey === 'neon' && event.seatsAvailable > 0 && Date.parse(event.dateTime) > now,
-  );
+  const displayedEvents = kind
+    ? session
+      ? events.items.filter((event) => (event.kind ?? defaultKind) === kind)
+      : filterPreview(kind, filters)
+    : [];
+  const availableSpotlights = displayedEvents.filter((event) => event.seatsAvailable > 0 && Date.parse(event.dateTime) > now);
+  const spotlight = kind
+    ? availableSpotlights.find((event) => event.imageKey === catalogModes[kind].spotlightKey) ?? availableSpotlights[0]
+    : undefined;
 
-  function navigate(next: View) {
+  const navigate = useCallback((next: View) => {
     if (readView() !== next) window.location.hash = next;
     setView(next);
     window.scrollTo(0, 0);
-  }
+  }, []);
 
   function scrollToCatalog() {
-    if (view !== 'discover') {
-      navigate('discover');
+    if (!kind) {
+      navigate(catalogModes[defaultKind].view);
       return;
     }
     const heading = document.getElementById('events-title');
@@ -175,32 +190,60 @@ export function App() {
     setModal(session ? { type: 'book', event } : { type: 'auth', mode: 'signin', eventCode: event.eventCode });
   }
 
-  async function authenticate(next: Session) {
-    const eventCode = modal?.type === 'auth' ? modal.eventCode : undefined;
+  const authenticate = useCallback(async (next: Session, intent: SignInIntent) => {
     setSession(next);
     setNotice('');
-    if (!eventCode) {
-      if (next.user.role === 'user' && view === 'manage') navigate('discover');
-      closeModal();
+    if (!intent.eventCode) {
+      if (next.user.role === 'user' && intent.view === 'manage') navigate('discover');
+      setModal(null);
       return;
     }
 
     try {
-      const result = await api.getEvents(next.token, emptyFilters);
-      const event = result.events.find((item) => item.eventCode === eventCode);
+      const result = await api.getEvents(next.token, emptyFilters, { kind: kindForView(intent.view) });
+      const event = result.events.find((item) => item.eventCode === intent.eventCode);
       if (event && event.seatsAvailable > 0 && Date.parse(event.dateTime) > Date.now()) {
         setModal({ type: 'book', event });
         return;
       }
-      setNotice('That event is no longer available to book.');
+      setNotice('That listing is no longer available to book.');
     } catch (failure) {
       setNotice(handleError(failure));
     }
-    closeModal();
+    setModal(null);
+  }, [handleError, navigate]);
+
+  useEffect(() => {
+    if (!oauthReturn || handledReturn.current) return;
+    handledReturn.current = true;
+    const intent = takeSignInIntent();
+    window.history.replaceState(window.history.state, '', `#${intent.view}`);
+    setView(intent.view);
+    setFinishingOAuth(true);
+
+    const fail = (error: string | null) => {
+      setModal({ type: 'auth', mode: 'signin', eventCode: intent.eventCode, initialError: oauthErrorMessage(error) });
+    };
+
+    if (oauthReturn.error !== null) {
+      fail(oauthReturn.error);
+      setFinishingOAuth(false);
+      return;
+    }
+    void api.exchangeOAuth()
+      .then((next) => authenticate(next, intent))
+      .catch(() => fail(null))
+      .finally(() => setFinishingOAuth(false));
+  }, [authenticate, oauthReturn]);
+
+  function beginOAuth(provider: AuthProvider, eventCode?: string) {
+    storeSignInIntent({ view, eventCode });
+    window.location.assign(api.oauthUrl(provider.id));
   }
 
   function search(next: Filters) {
-    setFilters(next);
+    if (!kind) return;
+    setFilters((current) => ({ ...current, [kind]: next }));
     if (next === emptyFilters) setSearchReset((value) => value + 1);
   }
 
@@ -284,7 +327,14 @@ export function App() {
         <div className="site-header-inner page-width">
           <a className="logo-link" href="#discover" aria-label="Afterglow home"><Logo /></a>
           <nav className="main-nav" aria-label="Main navigation">
-            <a href="#discover" aria-current={view === 'discover' ? 'page' : undefined}><CalendarDays size={17} aria-hidden="true" /> Discover</a>
+            {catalogKinds.map((catalogKind) => {
+              const mode = catalogModes[catalogKind];
+              return (
+                <a key={catalogKind} href={`#${mode.view}`} aria-current={view === mode.view ? 'page' : undefined}>
+                  <mode.Icon size={17} aria-hidden="true" /> {mode.label}
+                </a>
+              );
+            })}
             <a href="#bookings" aria-current={view === 'bookings' ? 'page' : undefined}><Ticket size={17} aria-hidden="true" /> My Bookings</a>
             {admin && <a href="#manage" aria-current={view === 'manage' ? 'page' : undefined}><LayoutDashboard size={17} aria-hidden="true" /> Manage events</a>}
           </nav>
@@ -307,10 +357,12 @@ export function App() {
       </header>
 
       <main ref={main} className="page-width site-main" id="main-content" tabIndex={-1}>
-        {view === 'discover' ? (
+        {kind ? (
           <>
-            <Hero spotlight={spotlight} onExplore={scrollToCatalog} onBook={openBooking} />
+            <Hero kind={kind} spotlight={spotlight} onExplore={scrollToCatalog} onBook={openBooking} />
             <Catalog
+              key={kind}
+              kind={kind}
               events={displayedEvents}
               filters={filters}
               now={now}
@@ -357,14 +409,24 @@ export function App() {
         </div>
       </footer>
 
-      {notice && (
+      {finishingOAuth && <div className="notice" role="status">Finishing Google sign-in…</div>}
+
+      {notice && !finishingOAuth && (
         <div className="notice" role="status">
           <span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice('')}><X size={16} aria-hidden="true" /></button>
         </div>
       )}
 
-      {modal?.type === 'auth' && <AuthDialog initialMode={modal.mode} onAuthenticated={authenticate} onClose={closeModal} />}
+      {modal?.type === 'auth' && (
+        <AuthDialog
+          initialMode={modal.mode}
+          initialError={modal.initialError}
+          onAuthenticated={(next) => authenticate(next, { view, eventCode: modal.eventCode })}
+          onOAuth={(provider) => beginOAuth(provider, modal.eventCode)}
+          onClose={closeModal}
+        />
+      )}
       {modal?.type === 'book' && <BookDialog event={modal.event} now={now} onConfirm={book} onClose={closeModal} />}
       {modal?.type === 'confirmed' && (
         <ConfirmationDialog booking={modal.booking} onClose={closeModal} onView={() => { closeModal(); navigate('bookings'); }} />

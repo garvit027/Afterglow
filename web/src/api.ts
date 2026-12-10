@@ -10,7 +10,17 @@ export interface Session {
   token: string;
 }
 
+export interface AuthProvider {
+  id: string;
+  name: string;
+}
+
+export type EventKind = 'live' | 'movie';
+
 export interface EventInput {
+  kind: EventKind;
+  runtimeMinutes?: number | null;
+  titleCode?: string | null;
   eventCode: string;
   name: string;
   venue: string;
@@ -22,8 +32,10 @@ export interface EventInput {
   imageKey?: string;
 }
 
-export interface TicketEvent extends EventInput {
+export interface TicketEvent extends Omit<EventInput, 'runtimeMinutes' | 'titleCode'> {
   id: string;
+  runtimeMinutes?: number;
+  titleCode?: string;
   isDeleted?: boolean;
 }
 
@@ -69,17 +81,18 @@ interface RequestOptions {
   body?: unknown;
   token?: string;
   signal?: AbortSignal;
+  sameOrigin?: boolean;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, token, signal } = options;
+  const { method = 'GET', body, token, signal, sameOrigin } = options;
   const headers = new Headers({ Accept: 'application/json' });
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (body !== undefined) headers.set('Content-Type', 'application/json');
 
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/api${path}`, {
+    response = await fetch(`${sameOrigin ? '' : baseUrl}/api${path}`, {
       method,
       headers,
       signal,
@@ -121,17 +134,28 @@ export function searchParams(filters: Filters): URLSearchParams {
 }
 
 export const api = {
+  getAuthProviders: (signal?: AbortSignal) =>
+    request<{ providers: AuthProvider[] }>('/auth/providers', { signal, sameOrigin: true }),
+  oauthUrl: (providerId: string) => `/api/auth/oauth/${encodeURIComponent(providerId)}`,
+  exchangeOAuth: () => request<Session>('/auth/oauth/exchange', {
+    method: 'POST', body: {}, sameOrigin: true,
+  }),
   getSession: (token: string, signal?: AbortSignal) =>
     request<{ user: User }>('/auth/me', { token, signal }),
   signIn: (email: string, password: string) =>
     request<Session>('/auth/login', { method: 'POST', body: { email, password } }),
   register: (name: string, email: string, password: string) =>
     request<Session>('/auth/register', { method: 'POST', body: { name, email, password } }),
-  getEvents: (token: string, filters: Filters, signal?: AbortSignal, includePast = false) => {
+  getEvents: (
+    token: string,
+    filters: Filters,
+    options: { signal?: AbortSignal; includePast?: boolean; kind?: EventKind } = {},
+  ) => {
     const params = searchParams(filters);
-    if (includePast) params.set('includePast', 'true');
+    if (options.includePast) params.set('includePast', 'true');
+    if (options.kind) params.set('kind', options.kind);
     const path = params.size ? `/events/search?${params.toString()}` : '/events';
-    return request<{ events: TicketEvent[] }>(path, { token, signal });
+    return request<{ events: TicketEvent[] }>(path, { token, signal: options.signal });
   },
   getEvent: (token: string, id: string) =>
     request<{ event: TicketEvent }>(`/events/${encodeURIComponent(id)}`, { token }),

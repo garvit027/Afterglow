@@ -1,3 +1,4 @@
+import { catalogModes, defaultKind } from './catalogModes';
 import type { Booking, TicketEvent } from './api';
 
 const wholeMoneyFormat = new Intl.NumberFormat('en-US', {
@@ -20,27 +21,21 @@ export const bookingDate = (iso: string) => bookingDateFormat.format(new Date(is
 export const bookingTotal = (price: number, tickets: number) => Math.round(price * 100) * tickets / 100;
 export const remaining = (quantity: number) => `${quantity} ticket${quantity === 1 ? '' : 's'}`;
 
-export const categories = [
-  { value: 'concert', label: 'Concerts', image: 'neon' },
-  { value: 'conference', label: 'Conferences', image: 'future' },
-  { value: 'sports', label: 'Sports', image: 'court' },
-  { value: 'theatre', label: 'Theatre', image: 'stage' },
-  { value: 'festival', label: 'Festivals', image: 'fields' },
-  { value: 'comedy', label: 'Comedy', image: 'stage' },
-  { value: 'other', label: 'Other', image: 'bass' },
-];
-
-const artKeys = ['hero', 'neon', 'fields', 'court', 'stage', 'future', 'bass'];
-export const categoryLabel = (value: string) => {
-  if (value.toLowerCase() === 'sports') return 'Sports';
-  return value.charAt(0).toUpperCase() + value.slice(1);
-};
+const artKeys = ['hero', 'neon', 'fields', 'court', 'stage', 'future', 'bass', 'cinema-hero', 'lighthouse', 'orbit', 'last-train'];
+export const categoryLabel = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
 export function eventImage(event: TicketEvent) {
   const imageKey = event.imageKey?.replace(/\.webp$/, '');
   if (imageKey && artKeys.includes(imageKey)) return `/images/${imageKey}.webp`;
-  const category = categories.find(({ value }) => value === event.category.toLowerCase());
-  return `/images/${category?.image ?? 'bass'}.webp`;
+  const mode = catalogModes[event.kind ?? defaultKind];
+  const category = mode.categories.find(({ value }) => value === event.category.toLowerCase());
+  return `/images/${category?.image ?? mode.fallbackImage}.webp`;
+}
+
+export function movieRuntime(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return [hours ? `${hours}h` : '', remainder ? `${remainder}m` : ''].filter(Boolean).join(' ');
 }
 
 export function localInputDate(iso: string) {
@@ -58,6 +53,10 @@ export function downloadCalendar(booking: Booking) {
     value.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, '\\$&');
   const calendarTime = (iso: string) => new Date(iso).toISOString().replace(/[-:]|\.\d{3}/g, '');
 
+  const runtime = booking.event.runtimeMinutes;
+  const endTime = runtime
+    ? calendarTime(new Date(Date.parse(booking.event.dateTime) + runtime * 60_000).toISOString())
+    : undefined;
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -66,6 +65,7 @@ export function downloadCalendar(booking: Booking) {
     `UID:${escape(String(booking.id))}@afterglow`,
     `DTSTAMP:${calendarTime(booking.bookedAt)}`,
     `DTSTART:${calendarTime(booking.event.dateTime)}`,
+    ...(endTime ? [`DTEND:${endTime}`] : []),
     `SUMMARY:${escape(booking.event.name)}`,
     `LOCATION:${escape(booking.event.venue)}`,
     `DESCRIPTION:${escape(`Afterglow booking ${bookingReference(booking.id)}. ${remaining(booking.tickets)} reserved.`)}`,

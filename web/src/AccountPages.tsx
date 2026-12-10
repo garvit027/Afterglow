@@ -1,5 +1,5 @@
 import {
-  ArrowRight, CalendarDays, CalendarPlus, CircleAlert, History, LayoutList, LockKeyhole,
+  ArrowRight, CalendarDays, CalendarPlus, CircleAlert, Film, History, LayoutList, LockKeyhole,
   MapPin, Pencil, Plus, Ticket, Trash2,
 } from 'lucide-react';
 import type { Booking, TicketEvent } from './api';
@@ -72,6 +72,7 @@ export function BookingsPage({
                   <div className="booking-card-heading">
                     <h2>{event.name}</h2>
                     <span className={`booking-status ${booking.status}`}>{booking.status}</span>
+                    {event.kind === 'movie' && <span className="booking-listing-type"><Film size={13} aria-hidden="true" /> Movie screening</span>}
                   </div>
                   <div className="booking-meta">
                     <span><CalendarDays size={16} aria-hidden="true" /> {eventDate(event.dateTime)}</span>
@@ -146,7 +147,7 @@ export function ManagePage({
                 <img src={eventImage(event)} alt="" loading="lazy" />
                 <div className="admin-event-name">
                   <h3>{event.name}</h3>
-                  <span>{event.eventCode} · {eventDate(event.dateTime)}{Date.parse(event.dateTime) <= now ? ' · Past event' : ''}</span>
+                  <span>{event.kind === 'movie' && 'Screening · '}{event.eventCode} · {eventDate(event.dateTime)}{Date.parse(event.dateTime) <= now ? ' · Past event' : ''}</span>
                 </div>
                 <div className="admin-inventory">
                   <strong>{event.seatsAvailable}</strong><span> seats</span>

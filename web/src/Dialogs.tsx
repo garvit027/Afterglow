@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import {
-  ArrowRight, CalendarDays, Check, Eye, EyeOff, MapPin, Minus, Plus, Ticket, X,
+  ArrowRight, CalendarDays, Check, Clock, Eye, EyeOff, MapPin, Minus, Plus, Ticket, X,
 } from 'lucide-react';
 import { api } from './api';
-import type { Booking, EventInput, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, EventInput, EventKind, Session, TicketEvent } from './api';
+import { catalogKinds, catalogModes, defaultKind } from './catalogModes';
 import {
-  bookingReference, bookingTotal, categories, downloadCalendar, eventDate, eventImage,
-  localInputDate, money, remaining,
+  bookingReference, bookingTotal, categoryLabel, downloadCalendar, eventDate, eventImage,
+  localInputDate, money, movieRuntime, remaining,
 } from './format';
 
 function errorText(error: unknown) {
@@ -55,16 +56,50 @@ function Modal({ title, busy, wide, onClose, children }: ModalProps) {
 
 interface AuthDialogProps {
   initialMode: 'signin' | 'register';
+  initialError?: string;
   onAuthenticated: (session: Session) => Promise<void>;
+  onOAuth: (provider: AuthProvider) => void;
   onClose: () => void;
 }
 
-export function AuthDialog({ initialMode, onAuthenticated, onClose }: AuthDialogProps) {
+export function AuthDialog({ initialMode, initialError, onAuthenticated, onOAuth, onClose }: AuthDialogProps) {
   const [mode, setMode] = useState(initialMode);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError ?? '');
   const [showPassword, setShowPassword] = useState(false);
+  const [providers, setProviders] = useState<AuthProvider[]>([]);
   const register = mode === 'register';
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.getAuthProviders(controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setProviders(result.providers);
+      })
+      .catch(() => {
+        // Email login stays available when the optional provider list cannot be loaded.
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    function restoreFromProvider(event: PageTransitionEvent) {
+      if (event.persisted) setBusy(false);
+    }
+    window.addEventListener('pageshow', restoreFromProvider);
+    return () => window.removeEventListener('pageshow', restoreFromProvider);
+  }, []);
+
+  function signInWith(provider: AuthProvider) {
+    setBusy(true);
+    setError('');
+    try {
+      onOAuth(provider);
+    } catch (failure) {
+      setError(errorText(failure));
+      setBusy(false);
+    }
+  }
 
   async function authenticate(getSession: () => Promise<Session>) {
     setBusy(true);
@@ -138,6 +173,20 @@ export function AuthDialog({ initialMode, onAuthenticated, onClose }: AuthDialog
           <ArrowRight size={17} aria-hidden="true" />
         </button>
       </form>
+      {providers.length > 0 && (
+        <div className="oauth-options" aria-label="Other ways to sign in">
+          {providers.map((provider) => (
+            <button
+              key={provider.id} type="button" disabled={busy}
+              className={`oauth-button${provider.id === 'google' ? ' oauth-google' : ''}`}
+              onClick={() => signInWith(provider)}
+            >
+              {provider.id === 'google' && <img src="/google-g.png" alt="" width={18} height={18} />}
+              Continue with {provider.name}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="demo-access">
         <p>Explore with a demo account</p>
         <div className="demo-buttons">
@@ -195,8 +244,12 @@ export function BookDialog({ event, now, onConfirm, onClose }: BookDialogProps) 
         <img src={eventImage(event)} alt="" />
         <div>
           <strong>{event.name}</strong>
-          <p><CalendarDays size={15} aria-hidden="true" /> {eventDate(event.dateTime)}</p>
+          <p>
+            <CalendarDays size={15} aria-hidden="true" />
+            <time dateTime={event.dateTime}>{eventDate(event.dateTime)}</time>
+          </p>
           <p><MapPin size={15} aria-hidden="true" /> {event.venue}</p>
+          {event.runtimeMinutes && <p><Clock size={15} aria-hidden="true" /> {movieRuntime(event.runtimeMinutes)}</p>}
         </div>
       </div>
       {event.description && <p className="dialog-intro book-description">{event.description}</p>}
@@ -277,6 +330,8 @@ interface EventEditorProps {
 export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [kind, setKind] = useState<EventKind>(event?.kind ?? defaultKind);
+  const movie = kind === 'movie';
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -286,6 +341,9 @@ export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
     setError('');
     try {
       await onSave({
+        kind,
+        runtimeMinutes: movie ? (read('runtimeMinutes') ? Number(read('runtimeMinutes')) : null) : undefined,
+        titleCode: movie ? (read('titleCode') || null) : undefined,
         name: read('name'),
         eventCode: read('eventCode'),
         venue: read('venue'),
@@ -307,16 +365,21 @@ export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
     <Modal title={event ? 'Edit event' : 'Create event'} onClose={onClose} busy={busy} wide>
       <form className="form-stack" onSubmit={submit}>
         <div className="editor-grid">
-          <label className="field">Event name <input name="name" required maxLength={120} defaultValue={event?.name} disabled={busy} /></label>
-          <label className="field">Event code <input name="eventCode" required maxLength={40} defaultValue={event?.eventCode} disabled={busy} /></label>
-          <label className="field">Venue <input name="venue" required maxLength={160} defaultValue={event?.venue} disabled={busy} /></label>
-          <label className="field">Category
+          <label className="field editor-listing-type">Listing type
+            <select name="kind" value={kind} onChange={(e) => setKind(e.currentTarget.value as EventKind)} disabled={busy}>
+              {catalogKinds.map((catalogKind) => <option key={catalogKind} value={catalogKind}>{catalogModes[catalogKind].inputLabel}</option>)}
+            </select>
+          </label>
+          <label className="field">{movie ? 'Movie title' : 'Event name'} <input name="name" required maxLength={120} defaultValue={event?.name} disabled={busy} /></label>
+          <label className="field">{movie ? 'Screening code' : 'Event code'} <input name="eventCode" required maxLength={40} defaultValue={event?.eventCode} disabled={busy} /></label>
+          <label className="field">{movie ? 'Cinema' : 'Venue'} <input name="venue" required maxLength={160} defaultValue={event?.venue} disabled={busy} /></label>
+          <label className="field">{movie ? 'Genre' : 'Category'}
             <input name="category" list="event-category-options" required maxLength={60} defaultValue={event?.category} disabled={busy} />
           </label>
           <datalist id="event-category-options">
-            {categories.map(({ value }) => <option key={value} value={value.charAt(0).toUpperCase() + value.slice(1)} />)}
+            {catalogModes[kind].categories.map(({ value }) => <option key={value} value={categoryLabel(value)} />)}
           </datalist>
-          <label className="field">Event date and time
+          <label className="field">{movie ? 'Showtime' : 'Event date and time'}
             <input name="dateTime" type="datetime-local" required defaultValue={event && localInputDate(event.dateTime)} disabled={busy} />
           </label>
           <label className="field">Ticket price (USD)
@@ -325,6 +388,18 @@ export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
           <label className="field">Seats available
             <input name="seatsAvailable" type="number" min="0" step="1" required defaultValue={event?.seatsAvailable} disabled={busy} />
           </label>
+          {movie && (
+            <>
+              <label className="field">Runtime (minutes)
+                <input name="runtimeMinutes" type="number" min="1" max="600" step="1" defaultValue={event?.runtimeMinutes} disabled={busy} />
+              </label>
+              <div className="field editor-title-code">
+                <label htmlFor="movie-title-code">Title code</label>
+                <input id="movie-title-code" name="titleCode" maxLength={40} defaultValue={event?.titleCode} disabled={busy} aria-describedby="title-code-help" />
+                <small id="title-code-help">Use the same code for screenings of this film.</small>
+              </div>
+            </>
+          )}
           <label className="field editor-description">Description <small>Optional</small>
             <textarea name="description" maxLength={2000} rows={3} defaultValue={event?.description} disabled={busy} />
           </label>

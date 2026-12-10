@@ -1,12 +1,20 @@
 # Afterglow
 
-Afterglow books **live events and movie screenings**. Live Events covers concerts, sports, theatre, and conferences. Movies groups screenings by film and lets guests choose a cinema and showtime before reserving tickets. Both support calendar downloads and booking history. Admins can publish and edit listings, add seats, and remove listings from discovery.
+Afterglow books **live events and movie screenings**. For a live event, guests choose a venue section and ticket count. For a movie, they choose a cinema showtime and numbered seats. Both support calendar downloads and booking history. Admins can publish and edit listings, add seats, and remove listings from discovery.
 
 **On your radar** is a curated movie watchlist featuring Avengers: Doomsday, Dune: Part Three, Ramayana: Rise of a Legend, and King. Open **Details** for studio stills, posters, and character artwork, or play the official video from the card. King uses Red Chillies Entertainment’s title reveal. Saved picks stay in your browser. [Disney](https://movies.disney.com/avengers-doomsday) · [Warner Bros.](https://www.dunemovie.com/gallery/) · [Sony Pictures](https://ramayanariseofalegend.com/synopsis/) · [Prime Focus Studios](https://www.primefocusstudios.com/news/rama-unveiled) · [Red Chillies Entertainment](https://www.redchillies.com/movies/king)
 
 The trailer player loads from YouTube on request. Each preview includes a direct link to the official upload and a link to the film site for visitors whose browser blocks embedded media. [Marvel Entertainment](https://www.youtube.com/watch?v=Wb8Tq_HD4E8) · [Warner Bros.](https://www.youtube.com/watch?v=uJqaGLmZpGo) · [World of Ramayana](https://www.youtube.com/watch?v=1zip1rNaNYs) · [Red Chillies Entertainment](https://www.youtube.com/watch?v=Uu2QK9Z9X5E)
 
-The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and file-backed SQLite on the backend. Tickets are reserved in an SQL transaction so competing bookings cannot oversell an event. Each booking keeps the total charged at reservation time.
+The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and file-backed SQLite on the backend. Each booking records its confirmed total and selected section or seat numbers. The API checks availability and records the booking in a single transaction. Cancelling a booking returns its inventory.
+
+## Choose a section or seat
+
+- For a live event, use the venue map or section list to compare prices and availability, then choose a ticket quantity. The demo sections use open seating within the selected area.
+- For a movie, choose a showtime and tap the seats you want. The screen marker gives their orientation. The seat map distinguishes recommended, occupied, and selected seats.
+- The map shows availability when it loads. Confirmation checks the selection again and refreshes the map if another customer booked it first. Confirmation and **My Bookings** display the reserved section or seat numbers.
+
+The demo maps are schematic layouts generated from each listing’s inventory.
 
 ## Run locally
 
@@ -93,6 +101,12 @@ Git history records failing backend specifications before their corresponding im
 ![Grouped screenings with selectable showtimes](docs/screenshots/showtimes.webp)
 
 ### Checkout and booking management
+
+![Live event venue sections with the Front Row selected](docs/screenshots/live-sections.webp)
+
+![Movie showtime seat map with occupied and selected seats](docs/screenshots/movie-seats.webp)
+
+<img src="docs/screenshots/mobile-seats.webp" width="390" alt="Movie showtime seat map on a phone">
 
 ![Afterglow confirmation with booking details and calendar download](docs/screenshots/confirmation.webp)
 

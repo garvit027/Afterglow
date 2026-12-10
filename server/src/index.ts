@@ -3,11 +3,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createApp } from './app.ts';
-import { openConfiguredDatabase, serverSettings } from './config.ts';
+import { googleOAuthSettings, openConfiguredDatabase, serverSettings } from './config.ts';
+import { createGoogleOAuth } from './google-oauth.ts';
 
 const { jwtSecret, host, port } = serverSettings();
+const googleOAuth = googleOAuthSettings();
 const db = openConfiguredDatabase();
-const app = createApp({ db, jwtSecret });
+const oauthProviders = googleOAuth ? [createGoogleOAuth(googleOAuth)] : [];
+const app = createApp({ db, jwtSecret, oauthProviders });
 
 const frontend = fileURLToPath(new URL('../../web/dist', import.meta.url));
 const index = join(frontend, 'index.html');

@@ -5,11 +5,14 @@ import { authenticate, authRoutes } from './auth.ts';
 import { bookingRoutes, bookTickets } from './bookings.ts';
 import { ApiError } from './errors.ts';
 import { eventRoutes } from './events.ts';
+import { oauthRoutes } from './oauth.ts';
+import type { OAuthProvider } from './oauth.ts';
 
 export type AppOptions = {
   db: DatabaseSync;
   jwtSecret: string;
   now?: () => Date;
+  oauthProviders?: readonly OAuthProvider[];
 };
 
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
@@ -35,7 +38,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   response.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } });
 };
 
-export function createApp({ db, jwtSecret, now = () => new Date() }: AppOptions) {
+export function createApp({ db, jwtSecret, now = () => new Date(), oauthProviders = [] }: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (_request, response, next) => {
@@ -44,7 +47,7 @@ export function createApp({ db, jwtSecret, now = () => new Date() }: AppOptions)
   });
   app.use('/api', express.json({ limit: '32kb' }));
   app.get('/api/health', (_request, response) => { response.json({ status: 'ok' }); });
-  app.use('/api/auth', authRoutes(db, jwtSecret));
+  app.use('/api/auth', oauthRoutes(db, jwtSecret, now, oauthProviders), authRoutes(db, jwtSecret));
   const requireUser = authenticate(db, jwtSecret);
   app.use('/api/events', requireUser, eventRoutes(db, now).post('/:id/book', bookTickets(db, now)));
   app.use('/api/bookings', requireUser, bookingRoutes(db, now));

@@ -5,7 +5,9 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { createApp } from '../src/app.ts';
+import { googleOAuthSettings } from '../src/config.ts';
 import { openDatabase } from '../src/database.ts';
+import { createGoogleOAuth } from '../src/google-oauth.ts';
 import { NOW, TEST_SECRET } from './support.ts';
 
 const browserOrigin = 'http://127.0.0.1:5173';
@@ -55,9 +57,10 @@ async function oauthFixture(t: TestContext, enabled = true) {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address === 'object');
+  const { port } = address;
 
   function request(path: string, init?: RequestInit) {
-    return fetch(`http://127.0.0.1:${address!.port}${path}`, { redirect: 'manual', ...init });
+    return fetch(`http://127.0.0.1:${port}${path}`, { redirect: 'manual', ...init });
   }
 
   async function begin() {
@@ -71,7 +74,7 @@ async function oauthFixture(t: TestContext, enabled = true) {
     const location = new URL(response.headers.get('location') ?? '');
     assert.equal(location.origin, 'https://accounts.google.com');
     return {
-      flowCookie, 
+      flowCookie,
       state: location.searchParams.get('state'),
       challenge: location.searchParams.get('code_challenge'),
     };
@@ -103,6 +106,34 @@ test('reports no providers and rejects OAuth endpoints when the provider is disa
   const client = await oauthFixture(t, false);
   assert.deepEqual(await (await client.request('/api/auth/providers')).json(), { providers: [] });
   assert.equal((await client.request(signIn)).status, 404);
+});
+
+test('builds the Google consent URL with PKCE and limits plain HTTP callbacks to loopback', () => {
+  const environment = {
+    GOOGLE_CLIENT_ID: 'oauth-test-client',
+    GOOGLE_CLIENT_SECRET: 'oauth-test-secret',
+    GOOGLE_REDIRECT_URI: `${browserOrigin}${callback}`,
+  };
+  assert.equal(googleOAuthSettings({}), undefined);
+  assert.throws(() => googleOAuthSettings({ GOOGLE_CLIENT_ID: environment.GOOGLE_CLIENT_ID }), /together/);
+  assert.throws(() => googleOAuthSettings({
+    ...environment, GOOGLE_REDIRECT_URI: `http://checkout.example${callback}`,
+  }), /HTTPS app origin/);
+  assert.throws(() => googleOAuthSettings({
+    ...environment, GOOGLE_REDIRECT_URI: 'https://checkout.example/wrong-path',
+  }), /OAuth callback/);
+  const settings = googleOAuthSettings(environment);
+  assert.ok(settings);
+  const provider = createGoogleOAuth(settings);
+  const url = new URL(provider.authorizationUrl({ state: 'state-token', nonce: 'nonce-token', codeChallenge: 'pkce-digest' }));
+  assert.equal(url.origin, 'https://accounts.google.com');
+  assert.equal(url.searchParams.get('client_id'), environment.GOOGLE_CLIENT_ID);
+  assert.equal(url.searchParams.get('client_secret'), null);
+  assert.equal(url.searchParams.get('redirect_uri'), environment.GOOGLE_REDIRECT_URI);
+  assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.get('state'), 'state-token');
+  assert.equal(url.searchParams.get('nonce'), 'nonce-token');
 });
 
 test('creates a customer account and exchanges a browser grant once without putting a token in the URL', async (t) => {

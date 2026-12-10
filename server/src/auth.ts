@@ -56,6 +56,14 @@ export function insertUser(db: DatabaseSync, user: User, passwordHash: string) {
 
 const TOKEN_OPTIONS = { algorithm: 'HS256' as const, issuer: 'afterglow' };
 const NULL_PASSWORD_HASH = `${'00'.repeat(16)}:${'00'.repeat(KEY_LENGTH)}`;
+export const OAUTH_ONLY_PASSWORD = 'oauth-only';
+
+export function issueSession(user: User, secret: string) {
+  return {
+    user,
+    token: jwt.sign({}, secret, { ...TOKEN_OPTIONS, subject: user.id, expiresIn: '8h' }),
+  };
+}
 
 export function authenticate(db: DatabaseSync, secret: string): RequestHandler {
   return (request, response, next) => {
@@ -90,10 +98,6 @@ export function adminOnly<Params>(_request: Request<Params>, response: Response,
 
 export function authRoutes(db: DatabaseSync, secret: string) {
   const router = Router();
-  const issueSession = (user: User) => ({
-    user,
-    token: jwt.sign({}, secret, { ...TOKEN_OPTIONS, subject: user.id, expiresIn: '8h' }),
-  });
 
   router.post('/register', async (request, response) => {
     const body = objectInput(request.body);
@@ -102,7 +106,7 @@ export function authRoutes(db: DatabaseSync, secret: string) {
     const hash = await hashPassword(passwordInput(body.password));
     const user: User = { id: randomUUID(), name, email, role: 'user' };
     insertUser(db, user, hash);
-    response.status(201).json(issueSession(user));
+    response.status(201).json(issueSession(user, secret));
   });
 
   router.post('/login', async (request, response) => {
@@ -110,11 +114,13 @@ export function authRoutes(db: DatabaseSync, secret: string) {
     const email = emailInput(body.email);
     const password = passwordInput(body.password);
     const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined;
+    const hash = user?.password_hash;
+    const passwordEnabled = hash !== undefined && hash !== OAUTH_ONLY_PASSWORD;
 
-    if (!(await verifyPassword(password, user?.password_hash ?? NULL_PASSWORD_HASH)) || !user) {
+    if (!(await verifyPassword(password, passwordEnabled ? hash : NULL_PASSWORD_HASH)) || !user || !passwordEnabled) {
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
     }
-    response.json(issueSession(publicUser(user)));
+    response.json(issueSession(publicUser(user), secret));
   });
 
   router.get('/me', authenticate(db, secret), (_request, response) => {

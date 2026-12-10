@@ -45,6 +45,7 @@ export async function fixture(t: TestContext, options: { databasePath?: string; 
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected a TCP test server');
+  const { port } = address;
 
   t.after(async () => {
     await new Promise<void>((resolve, reject) => {
@@ -59,7 +60,7 @@ export async function fixture(t: TestContext, options: { databasePath?: string; 
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (request.token) headers.set('Authorization', `Bearer ${request.token}`);
-    const response = await fetch(`http://127.0.0.1:${address.port}/api${path}`, {
+    const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
       method: request.method ?? 'GET',
       headers,
       body,

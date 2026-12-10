@@ -1,5 +1,8 @@
 import express from 'express';
+import type { ErrorRequestHandler } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { authRoutes } from './auth.ts';
+import { ApiError } from './errors.ts';
 
 export type AppOptions = {
   db: DatabaseSync;
@@ -7,10 +10,42 @@ export type AppOptions = {
   now?: () => Date;
 };
 
-export function createApp(_options: AppOptions) {
+const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
+  if (response.headersSent) {
+    next(error);
+    return;
+  }
+
+  if (error instanceof ApiError) {
+    response.status(error.status).json({ error: { code: error.code, message: error.message } });
+    return;
+  }
+  if (error instanceof SyntaxError && 'type' in error && error.type === 'entity.parse.failed') {
+    response.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Request body contains invalid JSON.' } });
+    return;
+  }
+  if (error instanceof Error && 'type' in error && error.type === 'entity.too.large') {
+    response.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds the size limit.' } });
+    return;
+  }
+
+  console.error(error);
+  response.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } });
+};
+
+export function createApp({ db, jwtSecret }: AppOptions) {
   const app = express();
-  app.use('/api', (_request, response) => {
-    response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found.' } });
+  app.disable('x-powered-by');
+  app.use('/api', (_request, response, next) => {
+    response.set('Cache-Control', 'no-store');
+    next();
   });
+  app.use('/api', express.json({ limit: '32kb' }));
+  app.get('/api/health', (_request, response) => { response.json({ status: 'ok' }); });
+  app.use('/api/auth', authRoutes(db, jwtSecret));
+  app.use('/api', (_request, _response, next) => {
+    next(new ApiError(404, 'NOT_FOUND', 'Route not found.'));
+  });
+  app.use(handleError);
   return app;
 }

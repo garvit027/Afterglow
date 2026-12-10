@@ -67,19 +67,20 @@ test('logs in with the registered password and does not reveal which credential 
 test('health is public and protected routes reject invalid, expired, and missing authorization', async (t) => {
   const { api, register } = await fixture(t);
   const { body } = await register();
-  const expired = jwt.sign({}, TEST_SECRET, { subject: body.user.id, expiresIn: -1 });
-  const unregistered = jwt.sign({}, TEST_SECRET, { subject: 'unknown', expiresIn: '1h' });
+  const issuer = 'afterglow';
+  const expired = jwt.sign({}, TEST_SECRET, { subject: body.user.id, issuer, expiresIn: -1 });
+  const unregistered = jwt.sign({}, TEST_SECRET, { subject: 'unknown', issuer, expiresIn: '1h' });
 
   assert.deepEqual((await api('/health')).body, { status: 'ok' });
   for (const token of [undefined, 'invalid', expired, unregistered]) {
-    const response = await api('/bookings/me', { token });
+    const response = await api('/auth/me', { token });
     assert.equal(response.status, 401);
     assert.equal(response.body.error.code, 'AUTH_REQUIRED');
   }
 
-  const response = await api('/bookings/me', { token: body.token });
+  const response = await api('/auth/me', { token: body.token });
   assert.equal(response.status, 200);
-  assert.deepEqual(response.body, { bookings: [] });
+  assert.deepEqual(response.body, { user: body.user });
 });
 
 test('stores registered accounts in a persistent SQLite file', async (t) => {

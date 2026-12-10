@@ -1,0 +1,23 @@
+{
+  "name": "afterglow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A full-stack event ticket booking system.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "npm ci && npm --prefix server ci && npm --prefix web ci",
+    "seed": "npm --prefix server run seed",
+    "dev": "concurrently --kill-others --names API,WEB \"npm --prefix server run dev\" \"npm --prefix web run dev\"",
+    "build": "npm --prefix server run build && npm --prefix web run build",
+    "check": "npm --prefix server run typecheck && npm --prefix web run typecheck",
+    "test": "npm --prefix server test",
+    "test:coverage": "npm --prefix server run test:coverage",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.0",
+    "concurrently": "9.2.5"
+  }
+}

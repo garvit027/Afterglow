@@ -1,0 +1,74 @@
+[
+  {
+    "eventCode": "NEON-NIGHTS",
+    "name": "Neon Nights",
+    "venue": "Brooklyn Steel, Brooklyn",
+    "category": "Concert",
+    "daysFromToday": 7,
+    "hourUtc": 1,
+    "ticketPrice": 48,
+    "seatsAvailable": 128,
+    "description": "A late-night synthwave set with live analog sequencing and a room full of violet light.",
+    "imageKey": "neon"
+  },
+  {
+    "eventCode": "GOLDEN-FIELDS",
+    "name": "Golden Fields Festival",
+    "venue": "Forest Hills Stadium, Queens",
+    "category": "Concert",
+    "daysFromToday": 14,
+    "hourUtc": 22,
+    "ticketPrice": 75,
+    "seatsAvailable": 26,
+    "description": "An outdoor bill of indie acts that starts in the afternoon and plays through sunset.",
+    "imageKey": "fields"
+  },
+  {
+    "eventCode": "CENTER-COURT",
+    "name": "Center Court Showdown",
+    "venue": "Barclays Center, Brooklyn",
+    "category": "Sports",
+    "daysFromToday": 21,
+    "hourUtc": 23,
+    "ticketPrice": 38,
+    "seatsAvailable": 64,
+    "description": "Two local squads meet under the arena lights for a fast-paced basketball exhibition.",
+    "imageKey": "court"
+  },
+  {
+    "eventCode": "STAGE-LIGHTS",
+    "name": "Under the Stage Lights",
+    "venue": "Bowery Theatre, Manhattan",
+    "category": "Theatre",
+    "daysFromToday": 26,
+    "hourUtc": 0,
+    "ticketPrice": 42,
+    "seatsAvailable": 45,
+    "description": "A one-night performance that pairs contemporary dance with a live string quartet.",
+    "imageKey": "stage"
+  },
+  {
+    "eventCode": "FUTURE-FORMS",
+    "name": "Future Forms Summit",
+    "venue": "The Glasshouse, Manhattan",
+    "category": "Conference",
+    "daysFromToday": 33,
+    "hourUtc": 14,
+    "ticketPrice": 95,
+    "seatsAvailable": 0,
+    "description": "Designers and creative technologists open up their working process through talks and demos.",
+    "imageKey": "future"
+  },
+  {
+    "eventCode": "BASS-LINE",
+    "name": "Bassline After Hours",
+    "venue": "Knockdown Center, Queens",
+    "category": "Concert",
+    "daysFromToday": 40,
+    "hourUtc": 3,
+    "ticketPrice": 28,
+    "seatsAvailable": 12,
+    "description": "A midnight drum and bass session with a rotating lineup and a warehouse sound system.",
+    "imageKey": "bass"
+  }
+]

@@ -33,6 +33,16 @@ Event deletion removes the event from discovery and prevents new bookings. Exist
 4. The administrator's **Add seats** action increments current availability. Setting availability through an event update assigns a new current count. The API caps the sum of available seats and seats on confirmed bookings at one million, leaving enough capacity for every eligible cancellation.
 5. SQLite enforces event-code uniqueness and foreign keys. Inventory writes acquire the SQLite writer lock with `BEGIN IMMEDIATE` before reading availability, so competing requests cannot reserve the same seats. The browser updates availability from the API response and displays a recoverable error when a request is rejected.
 
+### Venue sections and cinema seats
+
+The layout endpoint returns a schematic for each listing. A live event offers Standing Floor, Front Row, and Balcony. The floor uses the listing price, with premiums of 35% for Front Row and 15% for Balcony, subject to the ticket-price limit. Each section tracks its available capacity. A screening presents ten numbered seats per full row, with seat IDs scoped to the individual showtime. The API returns up to eight rows at a time.
+
+Choosing a section or seat updates the booking form. A reservation takes effect when the booking transaction commits. The API checks that the selection matches the listing type and rechecks availability inside that transaction. It takes the section or screening price from the current listing data, writes the booking and its selection, and reduces inventory together. A competing reservation can succeed for a seat only once. Stale requests receive a conflict response and can refresh the layout.
+
+The quantity-only API remains available at the listing price and shares the same inventory. Accounting for quantity-only bookings keeps layout availability aligned with the listing total. Eligible cancellations restore the original section capacity or specific seats. The public booking preserves the customer's original selection and price after cancellation. Bookings made before layouts were introduced release their original ticket count through the same API.
+
+Administrators can add seats or set available inventory. Cinema inventory stores unavailable seats as compact ranges, and layout reads materialize a single page under a consistent database snapshot. A reduction marks open positions unavailable and keeps confirmed selections and seat labels intact. Added seats reopen removed positions before extending the map. Changing between live and movie listings is allowed once all confirmed bookings with a section or seat choice have been cancelled. Existing booking history keeps its selection in the format captured at booking.
+
 ## Acceptance and verification
 
 ### Account and authorization
@@ -52,5 +62,7 @@ Event deletion removes the event from discovery and prevents new bookings. Exist
 - Zero, fractional, excessive, and invalid ticket counts fail without changing inventory. Booking an event at or after its start also fails.
 - An eligible booking can be cancelled once. Cancelled bookings remain in the history and release their seats. Another user's cancellation attempt and an attempt after the start leave both records unchanged.
 - Pricing remains stable for recorded bookings. Concurrent requests and reopening the SQLite file are covered by backend tests.
+- A customer can reserve in an available live section at the displayed tier price or select distinct available seats on a cinema map. Confirmation and **My Bookings** show the reserved section or seats.
+- The layout reflects competing bookings, quantity-only purchases, and eligible seat releases. A confirmed seat remains occupied after inventory edits. Each screening has independent seat availability, even when it shares a film title with another showtime.
 
 The [OpenAPI contract](openapi.yaml) gives request shapes, response codes, filters, and authorization requirements. The [backend tests](../server/test/) exercise the API and database together. The [README](../README.md) gives local setup and the verification commands.

@@ -368,6 +368,7 @@ paths:
         seatsAvailable sets the number of currently available tickets. Available seats
         and seats on confirmed bookings together must stay within 1,000,000.
         Changing a screening to a live event clears its movie metadata.
+        The listing kind can change when it has no confirmed section or seat bookings.
       operationId: updateEvent
       requestBody:
         required: true
@@ -389,7 +390,22 @@ paths:
         '404':
           $ref: '#/components/responses/EventNotFound'
         '409':
-          $ref: '#/components/responses/DuplicateEventCode'
+          description: The event code is already in use or confirmed selections prevent the kind change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                duplicateCode:
+                  value:
+                    error:
+                      code: EVENT_CODE_IN_USE
+                      message: That event code is already in use.
+                layoutInUse:
+                  value:
+                    error:
+                      code: LAYOUT_IN_USE
+                      message: Cancel assigned tickets before changing this listing type.
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
     delete:
@@ -409,6 +425,44 @@ paths:
         '404':
           $ref: '#/components/responses/EventNotFound'
 
+  /api/events/{id}/layout:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Events]
+      summary: Get a venue section or cinema seat layout
+      operationId: getEventLayout
+      description: |
+        Returns current inventory on a schematic layout for the selected listing.
+        Availability is a snapshot. Seats are reserved when a booking succeeds.
+        Live layouts always list Standing Floor, Front Row, and Balcony.
+        Cinema layouts include up to eight rows of up to ten seats per page.
+      parameters:
+        - name: page
+          in: query
+          description: Page number, starting at one. Live layouts have one page. An out-of-range page returns 400.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+      responses:
+        '200':
+          description: A live venue layout or a page of cinema seats.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [layout]
+                properties:
+                  layout:
+                    $ref: '#/components/schemas/EventLayout'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+
   /api/events/{id}/book:
     parameters:
       - $ref: '#/components/parameters/EventId'
@@ -417,20 +471,32 @@ paths:
       summary: Reserve tickets
       operationId: bookEvent
       description: |
-        Reserves a positive whole ticket count for an upcoming event. The stored
-        total uses the ticket price at the instant of booking.
+        Reserves a positive whole ticket count for an upcoming event. A customer
+        can select a section for a live event or the exact seats for a screening.
+        Seat IDs must exist in the screening layout, be unique, and match the ticket count. Send only
+        tickets for a quantity-only reservation. The API checks availability and
+        computes the total from current pricing when the booking is made.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [tickets]
-              properties:
-                tickets:
-                  $ref: '#/components/schemas/PositiveCount'
-            example:
-              tickets: 2
+              $ref: '#/components/schemas/BookingRequest'
+            examples:
+              quantity:
+                summary: Quantity-only reservation
+                value:
+                  tickets: 2
+              section:
+                summary: Live event section
+                value:
+                  tickets: 2
+                  sectionId: floor
+              seats:
+                summary: Specific cinema seats
+                value:
+                  tickets: 2
+                  seatIds: [A1, A2]
       responses:
         '201':
           $ref: '#/components/responses/BookingChange'
@@ -441,7 +507,7 @@ paths:
         '404':
           $ref: '#/components/responses/EventNotFound'
         '409':
-          description: The event has started or has fewer seats than requested.
+          description: The event has started, or the required section, seats, or quantity is unavailable.
           content:
             application/json:
               schema:
@@ -452,6 +518,16 @@ paths:
                     error:
                       code: INSUFFICIENT_SEATS
                       message: Only 12 tickets are available.
+                sectionUnavailable:
+                  value:
+                    error:
+                      code: SECTION_UNAVAILABLE
+                      message: This section no longer has enough tickets.
+                seatsUnavailable:
+                  value:
+                    error:
+                      code: SEATS_UNAVAILABLE
+                      message: Some selected seats are no longer available. Choose available seats.
                 eventStarted:
                   value:
                     error:
@@ -526,7 +602,8 @@ paths:
       operationId: cancelBooking
       description: |
         Only the booking owner may cancel it. It must be confirmed and the event
-        must start in the future.
+        must start in the future. Cancellation releases the reserved section capacity
+        or assigned seats and retains the original selection in booking history.
       responses:
         '200':
           $ref: '#/components/responses/BookingChange'
@@ -903,6 +980,154 @@ components:
               type: string
             runtimeMinutes:
               type: integer
+    LiveSectionId:
+      type: string
+      enum: [floor, front, balcony]
+    CinemaSeatId:
+      type: string
+      description: Row label followed by seat number, scoped to the screening.
+      pattern: '^[A-Z]{1,4}(?:10|[1-9])$'
+      example: A1
+    LiveSection:
+      type: object
+      required: [id, name, seatsAvailable, ticketPrice]
+      properties:
+        id:
+          $ref: '#/components/schemas/LiveSectionId'
+        name:
+          type: string
+        seatsAvailable:
+          $ref: '#/components/schemas/AvailableSeats'
+        ticketPrice:
+          $ref: '#/components/schemas/Price'
+          description: The base price for Standing Floor, 35% higher in Front Row, and 15% higher in Balcony, up to the price limit.
+        description:
+          type: string
+    CinemaSeat:
+      type: object
+      required: [id, label, number, available]
+      properties:
+        id:
+          $ref: '#/components/schemas/CinemaSeatId'
+        label:
+          type: string
+        number:
+          type: integer
+          minimum: 1
+          maximum: 10
+        available:
+          type: boolean
+          description: A seat is available when it is open for selection in the current layout.
+        recommended:
+          type: boolean
+          description: Included when the layout highlights a central seat.
+    CinemaRow:
+      type: object
+      required: [label, seats]
+      properties:
+        label:
+          type: string
+          description: Alphabetical row label, continuing with AA after Z.
+        seats:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/CinemaSeat'
+    EventLayout:
+      oneOf:
+        - $ref: '#/components/schemas/LiveLayout'
+        - $ref: '#/components/schemas/MovieLayout'
+      discriminator:
+        propertyName: kind
+        mapping:
+          live: '#/components/schemas/LiveLayout'
+          movie: '#/components/schemas/MovieLayout'
+    LiveLayout:
+      type: object
+      required: [kind, sections]
+      properties:
+        kind:
+          type: string
+          const: live
+        sections:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/LiveSection'
+    MovieLayout:
+      type: object
+      required: [kind, rows, page, pageCount, ticketPrice]
+      properties:
+        kind:
+          type: string
+          const: movie
+        rows:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/CinemaRow'
+        page:
+          type: integer
+          minimum: 1
+        pageCount:
+          type: integer
+          minimum: 1
+          description: An empty new screening has one page. Inventory reductions preserve existing pages and mark removed seats unavailable.
+        ticketPrice:
+          $ref: '#/components/schemas/Price'
+    BookingRequest:
+      type: object
+      required: [tickets]
+      not:
+        required: [sectionId, seatIds]
+      properties:
+        tickets:
+          $ref: '#/components/schemas/PositiveCount'
+        sectionId:
+          $ref: '#/components/schemas/LiveSectionId'
+          description: Section for a live event.
+        seatIds:
+          type: array
+          description: Unique seats for a movie screening. Supply one ID per ticket.
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/CinemaSeatId'
+    BookingSelection:
+      oneOf:
+        - $ref: '#/components/schemas/LiveBookingSelection'
+        - $ref: '#/components/schemas/MovieBookingSelection'
+      discriminator:
+        propertyName: kind
+        mapping:
+          live: '#/components/schemas/LiveBookingSelection'
+          movie: '#/components/schemas/MovieBookingSelection'
+    LiveBookingSelection:
+      type: object
+      required: [kind, sectionId, sectionName]
+      properties:
+        kind:
+          type: string
+          const: live
+        sectionId:
+          $ref: '#/components/schemas/LiveSectionId'
+        sectionName:
+          type: string
+    MovieBookingSelection:
+      type: object
+      required: [kind, seatIds]
+      properties:
+        kind:
+          type: string
+          const: movie
+        seatIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/CinemaSeatId'
     Booking:
       type: object
       required: [id, eventId, tickets, totalPrice, bookedAt, status, event]
@@ -915,7 +1140,7 @@ components:
           $ref: '#/components/schemas/PositiveCount'
         totalPrice:
           $ref: '#/components/schemas/CurrencyAmount'
-          description: Stored total based on the ticket price at the time of booking.
+          description: Stored total based on the applicable ticket price at the time of booking.
         bookedAt:
           type: string
           format: date-time
@@ -923,6 +1148,9 @@ components:
         status:
           type: string
           enum: [confirmed, cancelled]
+        selection:
+          $ref: '#/components/schemas/BookingSelection'
+          description: Snapshot of the requested section or seats, preserved after cancellation. Omitted for quantity-only bookings.
         event:
           $ref: '#/components/schemas/Event'
           description: Current event details, including archived events referenced by a booking.

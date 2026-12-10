@@ -39,6 +39,40 @@ export interface TicketEvent extends Omit<EventInput, 'runtimeMinutes' | 'titleC
   isDeleted?: boolean;
 }
 
+export type SectionId = 'floor' | 'front' | 'balcony';
+
+export interface LiveSection {
+  id: SectionId;
+  name: string;
+  seatsAvailable: number;
+  ticketPrice: number;
+  description?: string;
+}
+
+export interface MovieSeat {
+  id: string;
+  label: string;
+  number: number;
+  available: boolean;
+  recommended?: boolean;
+}
+
+export type BookingLayout =
+  | { kind: 'live'; sections: LiveSection[] }
+  | {
+    kind: 'movie';
+    rows: { label: string; seats: MovieSeat[] }[];
+    page: number;
+    pageCount: number;
+    ticketPrice: number;
+  };
+
+export type BookingInput = { tickets: number } & ({ sectionId: SectionId } | { seatIds: string[] });
+
+export type BookingSelection =
+  | { kind: 'live'; sectionId: SectionId; sectionName: string }
+  | { kind: 'movie'; seatIds: string[] };
+
 export interface Booking {
   id: string;
   eventId: string;
@@ -47,6 +81,7 @@ export interface Booking {
   bookedAt: string;
   status: 'confirmed' | 'cancelled';
   event: TicketEvent;
+  selection?: BookingSelection;
 }
 
 export interface Filters {
@@ -159,9 +194,11 @@ export const api = {
   },
   getEvent: (token: string, id: string) =>
     request<{ event: TicketEvent }>(`/events/${encodeURIComponent(id)}`, { token }),
-  book: (token: string, id: string, tickets: number) =>
+  getBookingLayout: (token: string, id: string, page: number, signal?: AbortSignal) =>
+    request<{ layout: BookingLayout }>(`/events/${encodeURIComponent(id)}/layout?page=${page}`, { token, signal }),
+  book: (token: string, id: string, input: BookingInput) =>
     request<{ booking: Booking; event: TicketEvent }>(`/events/${encodeURIComponent(id)}/book`, {
-      method: 'POST', token, body: { tickets },
+      method: 'POST', token, body: input,
     }),
   getBookings: (token: string, signal?: AbortSignal) =>
     request<{ bookings: Booking[] }>('/bookings/me', { token, signal }),

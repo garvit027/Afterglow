@@ -48,11 +48,18 @@ export function bookingReference(id: string) {
   return String(id).toUpperCase();
 }
 
+export function bookingSelectionText(booking: Booking) {
+  const selection = booking.selection;
+  if (!selection) return '';
+  return selection.kind === 'live' ? `Section: ${selection.sectionName}` : `Seats: ${selection.seatIds.join(', ')}`;
+}
+
 export function downloadCalendar(booking: Booking) {
   const escape = (value: string) =>
     value.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, '\\$&');
   const calendarTime = (iso: string) => new Date(iso).toISOString().replace(/[-:]|\.\d{3}/g, '');
 
+  const selection = bookingSelectionText(booking);
   const runtime = booking.event.runtimeMinutes;
   const endTime = runtime
     ? calendarTime(new Date(Date.parse(booking.event.dateTime) + runtime * 60_000).toISOString())
@@ -68,7 +75,7 @@ export function downloadCalendar(booking: Booking) {
     ...(endTime ? [`DTEND:${endTime}`] : []),
     `SUMMARY:${escape(booking.event.name)}`,
     `LOCATION:${escape(booking.event.venue)}`,
-    `DESCRIPTION:${escape(`Afterglow booking ${bookingReference(booking.id)}. ${remaining(booking.tickets)} reserved.`)}`,
+    `DESCRIPTION:${escape(`Afterglow booking ${bookingReference(booking.id)}. ${remaining(booking.tickets)} reserved.${selection ? ` ${selection}.` : ''}`)}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];

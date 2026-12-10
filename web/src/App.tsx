@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Asterisk, LayoutDashboard, LogOut, Ticket, UserRound, X } from 'lucide-react';
 import { AccessRequired, BookingsPage, ManagePage } from './AccountPages';
 import { api, ApiError, emptyFilters } from './api';
-import type { AuthProvider, Booking, EventInput, EventKind, Filters, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, BookingInput, EventInput, EventKind, Filters, Session, TicketEvent } from './api';
 import { Catalog, Hero } from './Catalog';
 import { catalogKinds, catalogModes, defaultKind, kindForView } from './catalogModes';
 import { AuthDialog, BookDialog, ConfirmationDialog, ConfirmDialog, EventEditor, SeatsDialog } from './Dialogs';
@@ -257,10 +257,10 @@ export function App() {
     }
   }
 
-  function book(event: TicketEvent, tickets: number) {
+  function book(event: TicketEvent, input: BookingInput) {
     return run(async () => {
       try {
-        const { booking } = await api.book(token!, event.id, tickets);
+        const { booking } = await api.book(token!, event.id, input);
         events.reload();
         setModal({ type: 'confirmed', booking });
       } catch (failure) {
@@ -429,7 +429,17 @@ export function App() {
           onClose={closeModal}
         />
       )}
-      {modal?.type === 'book' && <BookDialog event={modal.event} now={now} onConfirm={book} onClose={closeModal} />}
+      {modal?.type === 'book' && token && (
+        <BookDialog
+          key={modal.event.id}
+          event={modal.event}
+          now={now}
+          token={token}
+          onConfirm={book}
+          onLoadError={handleError}
+          onClose={closeModal}
+        />
+      )}
       {modal?.type === 'confirmed' && (
         <ConfirmationDialog booking={modal.booking} onClose={closeModal} onView={() => { closeModal(); navigate('bookings'); }} />
       )}

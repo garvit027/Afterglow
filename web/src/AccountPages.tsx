@@ -3,7 +3,7 @@ import {
   MapPin, Pencil, Plus, Ticket, Trash2,
 } from 'lucide-react';
 import type { Booking, TicketEvent } from './api';
-import { bookingDate, bookingReference, downloadCalendar, eventDate, eventImage, money, remaining } from './format';
+import { bookingDate, bookingReference, bookingSelectionText, downloadCalendar, eventDate, eventImage, money, remaining } from './format';
 
 function LoadingState() {
   return <div className="list-loading" role="status">Loading…</div>;
@@ -79,6 +79,7 @@ export function BookingsPage({
                     <span><MapPin size={16} aria-hidden="true" /> {event.venue}</span>
                     <span><Ticket size={16} aria-hidden="true" /> {remaining(booking.tickets)}</span>
                   </div>
+                  {booking.selection && <p className="booking-allocation">{bookingSelectionText(booking)}</p>}
                   <p className="booking-reference">
                     <History size={15} aria-hidden="true" /> Booked {bookingDate(booking.bookedAt)}
                     <span aria-hidden="true">·</span>

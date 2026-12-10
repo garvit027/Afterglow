@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Asterisk, CalendarDays, LayoutDashboard, LogOut, Ticket, UserRound, X } from 'lucide-react';
+import { AccessRequired, BookingsPage, ManagePage } from './AccountPages';
+import { api, ApiError, emptyFilters } from './api';
+import type { Booking, EventInput, Filters, Session, TicketEvent } from './api';
+import { Catalog, Hero } from './Catalog';
+import { AuthDialog, BookDialog, ConfirmationDialog, ConfirmDialog, EventEditor, SeatsDialog } from './Dialogs';
+import { localInputDate, remaining } from './format';
+import { filterPreview } from './preview';
+
+type View = 'discover' | 'bookings' | 'manage';
+type Modal =
+  | { type: 'auth'; mode: 'signin' | 'register'; eventCode?: string }
+  | { type: 'book'; event: TicketEvent }
+  | { type: 'confirmed' | 'cancel'; booking: Booking }
+  | { type: 'edit'; event?: TicketEvent }
+  | { type: 'seats' | 'delete'; event: TicketEvent };
+
+const sessionKey = 'afterglow.session';
+
+function readSession(): Session | null {
+  try {
+    const session = JSON.parse(sessionStorage.getItem(sessionKey) ?? 'null') as Session | null;
+    return session?.token && session.user?.id ? session : null;
+  } catch {
+    return null;
+  }
+}
+
+function readView(): View {
+  const hash = window.location.hash.slice(1);
+  return hash === 'bookings' || hash === 'manage' ? hash : 'discover';
+}
+
+function useCollection<T>(
+  active: boolean,
+  load: (signal: AbortSignal) => Promise<T[]>,
+  onError: (failure: unknown) => string,
+) {
+  const [state, setState] = useState({ items: [] as T[], loading: true, error: '' });
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setState({ items: [], loading: active, error: '' });
+    if (active) {
+      void load(controller.signal)
+        .then((items) => {
+          if (!controller.signal.aborted) setState({ items, loading: false, error: '' });
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) setState({ items: [], loading: false, error: onError(error) });
+        });
+    }
+    return () => controller.abort();
+  }, [active, load, onError, version]);
+
+  return { ...state, reload: () => setVersion((value) => value + 1) };
+}
+
+function Logo() {
+  return (
+    <span className="wordmark"><span className="logo-emblem"><Asterisk size={26} strokeWidth={2.7} aria-hidden="true" /></span>afterglow<span className="wordmark-period">.</span></span>
+  );
+}
+
+export function App() {
+  const [session, setSession] = useState(readSession);
+  const [view, setView] = useState(readView);
+  const [filters, setFilters] = useState<Filters>(emptyFilters);
+  const [searchReset, setSearchReset] = useState(0);
+  const [modal, setModal] = useState<Modal | null>(null);
+  const [notice, setNotice] = useState('');
+  const [now, setNow] = useState(Date.now);
+  const main = useRef<HTMLElement>(null);
+  const token = session?.token;
+  const admin = session?.user.role === 'admin';
+
+  useEffect(() => {
+    function handleHashChange() {
+      setView(readView());
+      window.scrollTo(0, 0);
+    }
+    window.addEventListener('hashchange', handleHashChange);
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
+      else sessionStorage.removeItem(sessionKey);
+    } catch {
+      // The in-page session can continue when browser storage is unavailable.
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 6500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const handleError = useCallback((failure: unknown) => {
+    if (failure instanceof ApiError && failure.status === 401) {
+      setSession(null);
+      setModal(null);
+      setNotice('Your session expired. Sign in to continue.');
+    }
+    return failure instanceof Error ? failure.message : 'Please try again.';
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    void api.getSession(token, controller.signal)
+      .then(({ user }) => {
+        setSession((current) => current?.token === token ? { token, user } : current);
+      })
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted && failure instanceof ApiError && failure.status === 401) handleError(failure);
+      });
+    return () => controller.abort();
+  }, [token, handleError]);
+
+  const activeFilters = view === 'manage' ? emptyFilters : filters;
+  const loadEvents = useCallback(
+    async (signal: AbortSignal) => (await api.getEvents(token!, activeFilters, signal, view === 'manage')).events,
+    [token, activeFilters, view],
+  );
+  const loadBookings = useCallback(
+    async (signal: AbortSignal) => (await api.getBookings(token!, signal)).bookings,
+    [token],
+  );
+  const events = useCollection(Boolean(token && (view === 'discover' || (view === 'manage' && admin))), loadEvents, handleError);
+  const bookings = useCollection(Boolean(token && view === 'bookings'), loadBookings, handleError);
+  const displayedEvents = session ? events.items : filterPreview(filters);
+  const spotlight = displayedEvents.find((event) =>
+    event.imageKey === 'neon' && event.seatsAvailable > 0 && Date.parse(event.dateTime) > now,
+  );
+
+  function navigate(next: View) {
+    if (readView() !== next) window.location.hash = next;
+    setView(next);
+    window.scrollTo(0, 0);
+  }
+
+  function scrollToCatalog() {
+    if (view !== 'discover') {
+      navigate('discover');
+      return;
+    }
+    const heading = document.getElementById('events-title');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: 'start' });
+  }
+
+  function signOut() {
+    setSession(null);
+    setModal(null);
+    setNotice('You’re signed out.');
+    navigate('discover');
+  }
+
+  function closeModal() {
+    setModal(null);
+  }
+
+  function openBooking(event: TicketEvent) {
+    setNow(Date.now());
+    if (event.seatsAvailable <= 0 || Date.parse(event.dateTime) <= Date.now()) return;
+    setModal(session ? { type: 'book', event } : { type: 'auth', mode: 'signin', eventCode: event.eventCode });
+  }
+
+  async function authenticate(next: Session) {
+    const eventCode = modal?.type === 'auth' ? modal.eventCode : undefined;
+    setSession(next);
+    setNotice('');
+    if (!eventCode) {
+      if (next.user.role === 'user' && view === 'manage') navigate('discover');
+      closeModal();
+      return;
+    }
+
+    try {
+      const result = await api.getEvents(next.token, emptyFilters);
+      const event = result.events.find((item) => item.eventCode === eventCode);
+      if (event && event.seatsAvailable > 0 && Date.parse(event.dateTime) > Date.now()) {
+        setModal({ type: 'book', event });
+        return;
+      }
+      setNotice('That event is no longer available to book.');
+    } catch (failure) {
+      setNotice(handleError(failure));
+    }
+    closeModal();
+  }
+
+  function search(next: Filters) {
+    setFilters(next);
+    if (next === emptyFilters) setSearchReset((value) => value + 1);
+  }
+
+  async function run(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (failure) {
+      handleError(failure);
+      throw failure;
+    }
+  }
+
+  function book(event: TicketEvent, tickets: number) {
+    return run(async () => {
+      try {
+        const { booking } = await api.book(token!, event.id, tickets);
+        events.reload();
+        setModal({ type: 'confirmed', booking });
+      } catch (failure) {
+        if (failure instanceof ApiError && [400, 409].includes(failure.status)) {
+          const updated = await api.getEvent(token!, event.id).catch(() => undefined);
+          if (updated) setModal({ type: 'book', event: updated.event });
+          events.reload();
+        }
+        throw failure;
+      }
+    });
+  }
+
+  function cancel(booking: Booking) {
+    return run(async () => {
+      await api.cancel(token!, booking.id);
+      bookings.reload();
+      closeModal();
+      setNotice('Booking cancelled. The tickets have been returned.');
+    });
+  }
+
+  function saveEvent(input: EventInput, event?: TicketEvent) {
+    return run(async () => {
+      const changes = event
+        ? Object.fromEntries(Object.entries(input).filter(([field, value]) => {
+          if (field === 'dateTime') return localInputDate(input.dateTime) !== localInputDate(event.dateTime);
+          return (event[field as keyof EventInput] ?? '') !== (value ?? '');
+        }))
+        : input;
+      if (Object.keys(changes).length === 0) {
+        closeModal();
+        setNotice('No event changes to save.');
+        return;
+      }
+      await api.saveEvent(token!, changes, event?.id);
+      events.reload();
+      closeModal();
+      setNotice(event ? 'Event updated.' : 'Event created.');
+    });
+  }
+
+  function addSeats(event: TicketEvent, seats: number) {
+    return run(async () => {
+      await api.addSeats(token!, event.id, seats);
+      events.reload();
+      closeModal();
+      setNotice(`${seats} ${seats === 1 ? 'seat' : 'seats'} added.`);
+    });
+  }
+
+  function deleteEvent(event: TicketEvent) {
+    return run(async () => {
+      await api.deleteEvent(token!, event.id);
+      events.reload();
+      closeModal();
+      setNotice('Event deleted.');
+    });
+  }
+
+  return (
+    <>
+      <a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); main.current?.focus(); }}>Skip to content</a>
+      <header className="site-header">
+        <div className="site-header-inner page-width">
+          <a className="logo-link" href="#discover" aria-label="Afterglow home"><Logo /></a>
+          <nav className="main-nav" aria-label="Main navigation">
+            <a href="#discover" aria-current={view === 'discover' ? 'page' : undefined}><CalendarDays size={17} aria-hidden="true" /> Discover</a>
+            <a href="#bookings" aria-current={view === 'bookings' ? 'page' : undefined}><Ticket size={17} aria-hidden="true" /> My Bookings</a>
+            {admin && <a href="#manage" aria-current={view === 'manage' ? 'page' : undefined}><LayoutDashboard size={17} aria-hidden="true" /> Manage events</a>}
+          </nav>
+          <div className="account-actions">
+            {session ? (
+              <>
+                <div className="account-name" title={session.user.name}><UserRound size={17} aria-hidden="true" /><span>{session.user.name}</span></div>
+                <button className="icon-button sign-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={17} aria-hidden="true" /></button>
+              </>
+            ) : (
+              <>
+                <button className="text-button header-signin" onClick={() => setModal({ type: 'auth', mode: 'signin' })}>Sign in</button>
+                <button className="button button-dark header-register" onClick={() => setModal({ type: 'auth', mode: 'register' })}>
+                  Create account <ArrowUpRight size={15} aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main ref={main} className="page-width site-main" id="main-content" tabIndex={-1}>
+        {view === 'discover' ? (
+          <>
+            <Hero spotlight={spotlight} onExplore={scrollToCatalog} onBook={openBooking} />
+            <Catalog
+              events={displayedEvents}
+              filters={filters}
+              now={now}
+              preview={!session}
+              loading={Boolean(session && events.loading)}
+              error={session ? events.error : ''}
+              searchReset={searchReset}
+              onSearch={search}
+              onRetry={events.reload}
+              onBook={openBooking}
+              onSignIn={() => setModal({ type: 'auth', mode: 'signin' })}
+            />
+          </>
+        ) : view === 'bookings' ? (
+          session ? (
+            <BookingsPage
+              bookings={bookings.items} now={now} loading={bookings.loading} error={bookings.error}
+              onRetry={bookings.reload} onExplore={scrollToCatalog} onCancel={(booking) => setModal({ type: 'cancel', booking })}
+            />
+          ) : <AccessRequired onSignIn={() => setModal({ type: 'auth', mode: 'signin' })} />
+        ) : admin ? (
+          <ManagePage
+            events={events.items} now={now} loading={events.loading} error={events.error} onRetry={events.reload}
+            onCreate={() => setModal({ type: 'edit' })}
+            onEdit={(event) => setModal({ type: 'edit', event })}
+            onAddSeats={(event) => setModal({ type: 'seats', event })}
+            onDelete={(event) => setModal({ type: 'delete', event })}
+          />
+        ) : (
+          <AccessRequired
+            admin
+            onSignIn={() => {
+              setSession(null);
+              setModal({ type: 'auth', mode: 'signin' });
+            }}
+          />
+        )}
+      </main>
+
+      <footer className="site-footer">
+        <div className="site-footer-inner page-width">
+          <a className="logo-link" href="#discover" aria-label="Afterglow home"><Logo /></a>
+          <a href="#bookings">My Bookings <ArrowUpRight size={15} aria-hidden="true" /></a>
+        </div>
+      </footer>
+
+      {notice && (
+        <div className="notice" role="status">
+          <span>{notice}</span>
+          <button className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice('')}><X size={16} aria-hidden="true" /></button>
+        </div>
+      )}
+
+      {modal?.type === 'auth' && <AuthDialog initialMode={modal.mode} onAuthenticated={authenticate} onClose={closeModal} />}
+      {modal?.type === 'book' && <BookDialog event={modal.event} now={now} onConfirm={book} onClose={closeModal} />}
+      {modal?.type === 'confirmed' && (
+        <ConfirmationDialog booking={modal.booking} onClose={closeModal} onView={() => { closeModal(); navigate('bookings'); }} />
+      )}
+      {modal?.type === 'cancel' && (
+        <ConfirmDialog
+          title="Cancel booking?"
+          description={`This will release your ${remaining(modal.booking.tickets)} for ${modal.booking.event.name}.`}
+          label="Yes, cancel booking" onClose={closeModal} onConfirm={() => cancel(modal.booking)}
+        />
+      )}
+      {modal?.type === 'edit' && <EventEditor event={modal.event} onSave={(input) => saveEvent(input, modal.event)} onClose={closeModal} />}
+      {modal?.type === 'seats' && <SeatsDialog event={modal.event} onSave={(seats) => addSeats(modal.event, seats)} onClose={closeModal} />}
+      {modal?.type === 'delete' && (
+        <ConfirmDialog
+          title="Delete event?"
+          description={`${modal.event.name} will be removed from the event lineup.`}
+          label="Delete event" onClose={closeModal} onConfirm={() => deleteEvent(modal.event)}
+        />
+      )}
+    </>
+  );
+}

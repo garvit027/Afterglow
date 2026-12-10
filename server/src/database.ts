@@ -1,5 +1,24 @@
 import { DatabaseSync } from 'node:sqlite';
 
+function migrateListingColumns(db: DatabaseSync) {
+  writeTransaction(db, () => {
+    const columns = db.prepare('PRAGMA table_info(events)').all() as { name: string }[];
+    const existing = new Set(columns.map(({ name }) => name));
+    if (!existing.has('kind')) {
+      db.exec("ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'live' CHECK (kind IN ('live', 'movie'))");
+    }
+    if (!existing.has('runtime_minutes')) {
+      db.exec(`ALTER TABLE events ADD COLUMN runtime_minutes INTEGER
+        CHECK (runtime_minutes IS NULL OR (kind = 'movie' AND runtime_minutes BETWEEN 1 AND 600))`);
+    }
+    if (!existing.has('title_code')) {
+      db.exec(`ALTER TABLE events ADD COLUMN title_code TEXT
+        CHECK (title_code IS NULL OR (kind = 'movie' AND length(title_code) BETWEEN 1 AND 40))`);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS events_catalog_by_kind ON events (kind, date_time, id) WHERE deleted_at IS NULL');
+  });
+}
+
 export function openDatabase(path: string) {
   const db = new DatabaseSync(path);
   try {
@@ -44,6 +63,7 @@ export function openDatabase(path: string) {
       CREATE INDEX IF NOT EXISTS bookings_confirmed_by_event ON bookings (event_id) WHERE status = 'confirmed';
       CREATE INDEX IF NOT EXISTS events_catalog ON events (date_time, id) WHERE deleted_at IS NULL;
     `);
+    migrateListingColumns(db);
     db.function('fold_case', { deterministic: true }, (value) => String(value).toLowerCase());
     return db;
   } catch (error) {

@@ -6,6 +6,8 @@ import { writeTransaction } from './database.ts';
 import { ApiError, invalid, isUniqueViolation } from './errors.ts';
 import { isoDate, MAX_SEATS, nullableText, objectInput, priceInCents, seatCount, textInput } from './input.ts';
 
+type ListingKind = 'live' | 'movie';
+
 export type EventRow = {
   id: string;
   event_code: string;
@@ -18,6 +20,9 @@ export type EventRow = {
   description: string | null;
   image_key: string | null;
   deleted_at: string | null;
+  kind: ListingKind;
+  runtime_minutes: number | null;
+  title_code: string | null;
 };
 
 export function publicEvent(event: EventRow) {
@@ -27,11 +32,14 @@ export function publicEvent(event: EventRow) {
     name: event.name,
     venue: event.venue,
     category: event.category,
+    kind: event.kind,
     dateTime: event.date_time,
     ticketPrice: event.ticket_price_cents / 100,
     seatsAvailable: event.seats_available,
     ...(event.description === null ? {} : { description: event.description }),
     ...(event.image_key === null ? {} : { imageKey: event.image_key }),
+    ...(event.runtime_minutes === null ? {} : { runtimeMinutes: event.runtime_minutes }),
+    ...(event.title_code === null ? {} : { titleCode: event.title_code }),
     ...(event.deleted_at === null ? {} : { isDeleted: true as const }),
   };
 }
@@ -49,11 +57,34 @@ export function setEventAvailability(db: DatabaseSync, event: EventRow, seatsAva
   return publicEvent({ ...event, seats_available: seatsAvailable });
 }
 
+function listingKind(value: unknown): ListingKind {
+  if (value !== 'live' && value !== 'movie') invalid('Listing kind must be live or movie.');
+  return value;
+}
+
+function codeInput(value: unknown, label: string) {
+  const code = textInput(value, label, 40).toUpperCase();
+  return textInput(code, label, 40);
+}
+
+function runtimeInput(value: unknown) {
+  if (value == null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 600) {
+    invalid('Runtime must be a whole number between 1 and 600 minutes.');
+  }
+  return value;
+}
+
 function eventValues(value: unknown) {
   const input = objectInput(value);
-  const code = textInput(input.eventCode, 'Event code', 40).toUpperCase();
+  const kind = input.kind === undefined ? 'live' : listingKind(input.kind);
+  const runtime = runtimeInput(input.runtimeMinutes);
+  const titleCode = input.titleCode == null ? null : codeInput(input.titleCode, 'Title code');
+  if (kind === 'live' && (runtime !== null || titleCode !== null)) {
+    invalid('Runtime and title code are available for movie listings.');
+  }
   return {
-    event_code: textInput(code, 'Event code', 40),
+    event_code: codeInput(input.eventCode, 'Event code'),
     name: textInput(input.name, 'Event name', 120),
     venue: textInput(input.venue, 'Venue', 160),
     category: textInput(input.category, 'Category', 60),
@@ -62,6 +93,9 @@ function eventValues(value: unknown) {
     seats_available: seatCount(input.seatsAvailable, 'Available seats', 0),
     description: nullableText(input.description, 'Description', 1500),
     image_key: nullableText(input.imageKey, 'Image key', 80),
+    kind,
+    runtime_minutes: runtime,
+    title_code: titleCode,
   };
 }
 
@@ -80,10 +114,12 @@ export function createEvent(db: DatabaseSync, input: unknown) {
   const values = eventValues(input);
   const id = randomUUID();
   eventWrite(() => db.prepare(`
-    INSERT INTO events (id, event_code, name, venue, category, date_time, ticket_price_cents, seats_available, description, image_key)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO events (id, event_code, name, venue, category, date_time, ticket_price_cents, seats_available,
+      description, image_key, kind, runtime_minutes, title_code)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(id, values.event_code, values.name, values.venue, values.category, values.date_time,
-    values.ticket_price_cents, values.seats_available, values.description, values.image_key));
+    values.ticket_price_cents, values.seats_available, values.description, values.image_key,
+    values.kind, values.runtime_minutes, values.title_code));
   return publicEvent({ id, ...values, deleted_at: null });
 }
 
@@ -91,15 +127,17 @@ function updateEvent(db: DatabaseSync, id: string, rest: unknown) {
   const input = objectInput(rest);
   return writeTransaction(db, () => {
     const event = readEvent(db, id);
-    const values = eventValues({ ...publicEvent(event), ...input });
+    const clearMovieFields = input.kind === 'live' ? { runtimeMinutes: null, titleCode: null } : {};
+    const values = eventValues({ ...publicEvent(event), ...clearMovieFields, ...input });
     if (input.seatsAvailable !== undefined) validateCapacity(db, id, values.seats_available);
     eventWrite(() => db.prepare(`
       UPDATE events SET
         event_code = ?, name = ?, venue = ?, category = ?, date_time = ?, ticket_price_cents = ?,
-        seats_available = ?, description = ?, image_key = ?
+        seats_available = ?, description = ?, image_key = ?, kind = ?, runtime_minutes = ?, title_code = ?
       WHERE id = ?
     `).run(values.event_code, values.name, values.venue, values.category, values.date_time,
-      values.ticket_price_cents, values.seats_available, values.description, values.image_key, id));
+      values.ticket_price_cents, values.seats_available, values.description, values.image_key,
+      values.kind, values.runtime_minutes, values.title_code, id));
     return publicEvent({ ...event, ...values });
   });
 }
@@ -158,6 +196,7 @@ function findEvents(db: DatabaseSync, query: Record<string, unknown>, now: Date,
   const name = queryText(query.name, 'Name');
   const venue = queryText(query.venue, 'Venue');
   const category = queryText(query.category, 'Category');
+  const kind = query.kind === undefined ? undefined : listingKind(query.kind);
   const keyword = queryText(query.q, 'Keyword')?.toLowerCase();
   const from = query.from === undefined ? undefined : isoDate(query.from, 'From date', 'start');
   const to = query.to === undefined ? undefined : isoDate(query.to, 'To date', 'end');
@@ -169,6 +208,7 @@ function findEvents(db: DatabaseSync, query: Record<string, unknown>, now: Date,
   if (name) where('instr(fold_case(name), ?) > 0', name.toLowerCase());
   if (venue) where('instr(fold_case(venue), ?) > 0', venue.toLowerCase());
   if (category) where('fold_case(category) = ?', category.toLowerCase());
+  if (kind) where('kind = ?', kind);
   if (keyword) where('(instr(fold_case(name), ?) > 0 OR instr(fold_case(venue), ?) > 0 OR instr(fold_case(category), ?) > 0 OR instr(fold_case(event_code), ?) > 0)', keyword, keyword, keyword, keyword);
   if (from !== undefined) where('date_time >= ?', from);
   if (to !== undefined) where('date_time <= ?', to);

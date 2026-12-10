@@ -312,7 +312,7 @@ paths:
                   value:
                     error:
                       code: INSUFFICIENT_SEATS
-                      message: There are too few seats available.
+                      message: Only 12 tickets are available.
                 eventStarted:
                   value:
                     error:
@@ -364,7 +364,7 @@ paths:
       operationId: listMyBookings
       responses:
         '200':
-          description: Confirmed and cancelled bookings for the signed-in user.
+          description: Confirmed and cancelled bookings for the signed-in user, newest first.
           content:
             application/json:
               schema:
@@ -408,7 +408,7 @@ paths:
                   value:
                     error:
                       code: BOOKING_ALREADY_CANCELLED
-                      message: This booking has already been cancelled.
+                      message: This booking was already cancelled.
                 eventStarted:
                   value:
                     error:

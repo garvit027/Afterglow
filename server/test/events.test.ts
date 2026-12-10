@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { diskDatabase, EVENT_INPUT, fixture } from './support.ts';
+import { hashPassword } from '../src/auth.ts';
+import { ADMIN_EMAIL, ADMIN_PASSWORD, diskDatabase, EVENT_INPUT, fixture } from './support.ts';
 
 test('protects catalog routes and restricts inventory changes to administrators', async (t) => {
   const { api, register } = await fixture(t);
@@ -38,6 +40,7 @@ test('creates a persistent event and normalizes calendar, code, and money fields
   assert.deepEqual(result.body.event, {
     ...EVENT_INPUT,
     id: result.body.event.id,
+    kind: 'live',
     dateTime: '2030-06-10T14:00:00.000Z',
   });
 
@@ -153,4 +156,143 @@ test('adds whole seats, archives events, and keeps archived codes reserved', asy
   assert.equal((await api(`${path}/add-seats`, { method: 'POST', token, body: { seats: 2 } })).status, 404);
   assert.deepEqual((await api('/events?includePast=true', { token })).body, { events: [] });
   assert.equal((await api('/events', { method: 'POST', token, body: EVENT_INPUT })).body.error.code, 'EVENT_CODE_IN_USE');
+});
+
+const SCREENING_INPUT = {
+  ...EVENT_INPUT,
+  eventCode: 'LIGHTHOUSE-MATINEE',
+  name: 'The Last Lighthouse',
+  category: 'Mystery',
+  kind: 'movie',
+  titleCode: ' last-lighthouse ',
+  runtimeMinutes: 108,
+  ticketPrice: 16,
+};
+
+test('publishes listing types and combines type filters with the existing catalog filters', async (t) => {
+  const { api, login } = await fixture(t);
+  const token = (await login()).body.token;
+  const live = (await api('/events', { method: 'POST', token, body: EVENT_INPUT })).body.event;
+  const screening = (await api('/events', { method: 'POST', token, body: SCREENING_INPUT })).body.event;
+  assert.equal(live.kind, 'live');
+  assert.equal('runtimeMinutes' in live, false);
+  assert.equal('titleCode' in live, false);
+  assert.equal(screening.kind, 'movie');
+  assert.equal(screening.runtimeMinutes, 108);
+  assert.equal(screening.titleCode, 'LAST-LIGHTHOUSE');
+
+  const films = await api('/events/search?kind=movie&category=mystery&maxPrice=20', { token });
+  assert.equal(films.status, 200);
+  assert.deepEqual(films.body.events, [screening]);
+  const shows = await api('/events?kind=live', { token });
+  assert.equal(shows.status, 200);
+  assert.deepEqual(shows.body.events, [live]);
+
+  const path = `/events/${screening.id}`;
+  const renamed = await api(path, { method: 'PUT', token, body: { name: 'The Lighthouse' } });
+  assert.equal(renamed.body.event.runtimeMinutes, 108);
+  assert.equal(renamed.body.event.titleCode, 'LAST-LIGHTHOUSE');
+  const cleared = await api(path, { method: 'PUT', token, body: { runtimeMinutes: null, titleCode: null } });
+  assert.equal('runtimeMinutes' in cleared.body.event, false);
+  assert.equal('titleCode' in cleared.body.event, false);
+  const restored = await api(path, { method: 'PUT', token, body: { runtimeMinutes: 112, titleCode: 'LAST-LIGHTHOUSE' } });
+  assert.equal(restored.body.event.runtimeMinutes, 112);
+  const converted = await api(path, { method: 'PUT', token, body: { kind: 'live' } });
+  assert.equal(converted.body.event.kind, 'live');
+  assert.equal('runtimeMinutes' in converted.body.event, false);
+  assert.equal('titleCode' in converted.body.event, false);
+});
+
+test('rejects invalid listing types and movie runtimes before writing', async (t) => {
+  const { api, login } = await fixture(t);
+  const token = (await login()).body.token;
+  for (const overrides of [
+    { kind: 'series' }, { kind: null }, { kind: 'live' },
+    { runtimeMinutes: 0 }, { runtimeMinutes: 601 }, { runtimeMinutes: 90.5 }, { runtimeMinutes: '108' },
+    { titleCode: 'x'.repeat(41) }, { titleCode: 123 }, { kind: 'live', runtimeMinutes: null },
+  ]) {
+    const response = await api('/events', { method: 'POST', token, body: { ...SCREENING_INPUT, ...overrides } });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error.code, 'VALIDATION_ERROR');
+  }
+  assert.deepEqual((await api('/events', { token })).body, { events: [] });
+
+  for (const query of ['kind=', 'kind=Movie', 'kind=concert', 'kind=movie&kind=live']) {
+    const response = await api(`/events/search?${query}`, { token });
+    assert.equal(response.status, 400, query);
+    assert.equal(response.body.error.code, 'VALIDATION_ERROR');
+  }
+});
+
+test('keeps ticket inventory independent for two showtimes of the same movie', async (t) => {
+  const { api, login, register } = await fixture(t);
+  const token = (await login()).body.token;
+  const guest = (await register()).body.token;
+  const matinee = (await api('/events', { method: 'POST', token, body: SCREENING_INPUT })).body.event;
+  const evening = (await api('/events', { method: 'POST', token, body: {
+    ...SCREENING_INPUT,
+    eventCode: 'LIGHTHOUSE-EVENING',
+    dateTime: '2030-06-10T20:00:00Z',
+  } })).body.event;
+
+  const booked = await api(`/events/${matinee.id}/book`, { method: 'POST', token: guest, body: { tickets: 2 } });
+  assert.equal(booked.status, 201);
+  assert.equal(booked.body.booking.event.kind, 'movie');
+  assert.equal(booked.body.booking.event.runtimeMinutes, 108);
+  assert.equal(booked.body.booking.event.titleCode, matinee.titleCode);
+  assert.equal(booked.body.event.seatsAvailable, matinee.seatsAvailable - 2);
+  assert.deepEqual((await api(`/events/${evening.id}`, { token: guest })).body.event, evening);
+
+  const cancelled = await api(`/bookings/${booked.body.booking.id}/cancel`, { method: 'POST', token: guest });
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(cancelled.body.event, matinee);
+  assert.deepEqual((await api('/bookings/me', { token: guest })).body.bookings[0].event, matinee);
+});
+
+test('migrates a preexisting database without replacing events or booking history', async (t) => {
+  const databasePath = diskDatabase(t);
+  const legacy = new DatabaseSync(databasePath);
+  try {
+    legacy.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('user', 'admin'))
+      ) STRICT;
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY, event_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+        venue TEXT NOT NULL, category TEXT NOT NULL, date_time TEXT NOT NULL,
+        ticket_price_cents INTEGER NOT NULL, seats_available INTEGER NOT NULL,
+        description TEXT, image_key TEXT, deleted_at TEXT
+      ) STRICT;
+      CREATE TABLE bookings (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users (id),
+        event_id TEXT NOT NULL REFERENCES events (id), tickets INTEGER NOT NULL, total_price_cents INTEGER NOT NULL,
+        booked_at TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled'))
+      ) STRICT;
+      INSERT INTO events (id, event_code, name, venue, category, date_time, ticket_price_cents, seats_available)
+      VALUES ('legacy-show', 'LEGACY-SHOW', 'Earlier Show', 'The Assembly', 'Concert', '2030-06-10T14:00:00.000Z', 2000, 10);
+    `);
+    legacy.prepare("INSERT INTO users VALUES ('legacy-owner', 'Legacy owner', ?, ?, 'admin')")
+      .run(ADMIN_EMAIL, await hashPassword(ADMIN_PASSWORD));
+    legacy.exec(`
+      INSERT INTO bookings VALUES ('legacy-booking', 'legacy-owner', 'legacy-show', 2, 4000,
+        '2030-06-01T12:00:00.000Z', 'confirmed');
+    `);
+  } finally {
+    legacy.close();
+  }
+
+  const first = await fixture(t, { databasePath });
+  const token = (await first.login()).body.token;
+  const reopened = await fixture(t, { databasePath });
+  const result = await reopened.api('/bookings/me', { token });
+  assert.equal(result.status, 200);
+  const [booking] = result.body.bookings;
+  assert.equal(booking.id, 'legacy-booking');
+  assert.equal(booking.totalPrice, 40);
+  assert.equal(booking.event.id, 'legacy-show');
+  assert.equal(booking.event.kind, 'live');
+  assert.equal(booking.event.seatsAvailable, 10);
+  assert.deepEqual(reopened.db.prepare('PRAGMA foreign_key_check').all(), []);
 });

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Bookmark, BookmarkCheck } from 'lucide-react';
+import { Bookmark, BookmarkCheck, Play } from 'lucide-react';
+import { FilmPreview, FilmStill, trailerAction } from './FilmPreview';
 import { radarFilms } from './radarFilms';
-import type { RadarFilmId } from './radarFilms';
+import type { RadarFilm, RadarFilmId } from './radarFilms';
 
 const storageKey = 'afterglow.movieWatchlist';
 
@@ -25,6 +26,7 @@ function getWatchlist() {
 export function MovieRadar() {
   const [watchlist, setWatchlist] = useState(getWatchlist);
   const [savedOnly, setSavedOnly] = useState(false);
+  const [preview, setPreview] = useState<{ film: RadarFilm; startPlaying: boolean } | null>(null);
   const [storageUnavailable, setStorageUnavailable] = useState(false);
   const savedFilter = useRef<HTMLButtonElement>(null);
   const visibleFilms = savedOnly ? radarFilms.filter(({ id }) => watchlist.includes(id)) : radarFilms;
@@ -58,7 +60,7 @@ export function MovieRadar() {
       <header className="radar-header">
         <div>
           <h2 id="radar-title">On your radar</h2>
-          <p>Save the films you want to follow.</p>
+          <p>Watch official previews and save films you want to follow.</p>
         </div>
         <div className="radar-filters" role="group" aria-label="Filter movie watchlist">
           <button type="button" aria-pressed={!savedOnly} onClick={() => setSavedOnly(false)}>All picks</button>
@@ -77,10 +79,11 @@ export function MovieRadar() {
         <div className="radar-grid">
           {visibleFilms.map((film) => {
             const saved = watchlist.includes(film.id);
+            const watch = trailerAction(film);
             return (
               <article key={film.id} className="radar-card">
                 <div className="radar-art">
-                  <img src={film.image} alt="" loading="lazy" />
+                  <FilmStill src={film.image} alt={film.imageAlt} filmTitle={film.title} officialUrl={film.officialUrl} />
                   <button
                     type="button"
                     className={`radar-save${saved ? ' is-saved' : ''}`}
@@ -93,14 +96,24 @@ export function MovieRadar() {
                 <div className="radar-body">
                   <p>{film.tag}</p>
                   <h3>{film.title}</h3>
-                  <a
-                    href={film.officialUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label={`Official site for ${film.title} (opens in a new tab)`}
-                  >
-                    Official site <ArrowUpRight size={13} aria-hidden="true" />
-                  </a>
+                  <div className="radar-actions">
+                    <button
+                      type="button"
+                      className="radar-trailer"
+                      aria-label={`${watch} for ${film.title}`}
+                      onClick={() => setPreview({ film, startPlaying: true })}
+                    >
+                      <Play size={13} fill="currentColor" aria-hidden="true" /> {watch}
+                    </button>
+                    <button
+                      type="button"
+                      className="radar-details"
+                      aria-label={`Film details for ${film.title}`}
+                      onClick={() => setPreview({ film, startPlaying: false })}
+                    >
+                      Details
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -112,6 +125,14 @@ export function MovieRadar() {
           <h3>No saved films yet</h3>
           <button type="button" className="text-button" onClick={() => setSavedOnly(false)}>Browse all picks</button>
         </div>
+      )}
+      {preview && (
+        <FilmPreview
+          key={preview.film.id}
+          film={preview.film}
+          startPlaying={preview.startPlaying}
+          onClose={() => setPreview(null)}
+        />
       )}
     </section>
   );

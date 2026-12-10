@@ -2,7 +2,7 @@ import { randomUUID, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
-import type { RequestHandler } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { ApiError, invalid, isUniqueViolation } from './errors.ts';
 import { objectInput, textInput } from './input.ts';
@@ -83,10 +83,10 @@ export function authenticate(db: DatabaseSync, secret: string): RequestHandler {
   };
 }
 
-export const adminOnly: RequestHandler = (_request, response, next) => {
+export function adminOnly<Params>(_request: Request<Params>, response: Response, next: NextFunction) {
   if (response.locals.user.role !== 'admin') throw new ApiError(403, 'FORBIDDEN', 'An administrator account is required.');
   next();
-};
+}
 
 export function authRoutes(db: DatabaseSync, secret: string) {
   const router = Router();

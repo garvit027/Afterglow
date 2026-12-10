@@ -1,0 +1,194 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { Router } from 'express';
+import { adminOnly } from './auth.ts';
+import { writeTransaction } from './database.ts';
+import { ApiError, invalid, isUniqueViolation } from './errors.ts';
+import { isoDate, MAX_SEATS, nullableText, objectInput, priceInCents, seatCount, textInput } from './input.ts';
+
+export type EventRow = {
+  id: string;
+  event_code: string;
+  name: string;
+  venue: string;
+  category: string;
+  date_time: string;
+  ticket_price_cents: number;
+  seats_available: number;
+  description: string | null;
+  image_key: string | null;
+  deleted_at: string | null;
+};
+
+export function publicEvent(event: EventRow) {
+  return {
+    id: event.id,
+    eventCode: event.event_code,
+    name: event.name,
+    venue: event.venue,
+    category: event.category,
+    dateTime: event.date_time,
+    ticketPrice: event.ticket_price_cents / 100,
+    seatsAvailable: event.seats_available,
+    ...(event.description === null ? {} : { description: event.description }),
+    ...(event.image_key === null ? {} : { imageKey: event.image_key }),
+    ...(event.deleted_at === null ? {} : { isDeleted: true as const }),
+  };
+}
+
+export function readEvent(db: DatabaseSync, id: string, includeDeleted = false): EventRow {
+  const event = db.prepare('SELECT * FROM events WHERE id = ?').get(id) as EventRow | undefined;
+  if (!event || (event.deleted_at !== null && !includeDeleted)) {
+    throw new ApiError(404, 'EVENT_NOT_FOUND', 'Event not found.');
+  }
+  return event;
+}
+
+function eventValues(value: unknown) {
+  const input = objectInput(value);
+  return {
+    event_code: textInput(input.eventCode, 'Event code', 40).toUpperCase(),
+    name: textInput(input.name, 'Event name', 120),
+    venue: textInput(input.venue, 'Venue', 160),
+    category: textInput(input.category, 'Category', 60),
+    date_time: isoDate(input.dateTime, 'Start date and time'),
+    ticket_price_cents: priceInCents(input.ticketPrice, 'Ticket price'),
+    seats_available: seatCount(input.seatsAvailable, 'Available seats', 0),
+    description: nullableText(input.description, 'Description', 1500),
+    image_key: nullableText(input.imageKey, 'Image key', 80),
+  };
+}
+
+function eventWrite<T>(write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new ApiError(409, 'EVENT_CODE_IN_USE', 'That event code is already in use.');
+    }
+    throw error;
+  }
+}
+
+export function createEvent(db: DatabaseSync, input: unknown) {
+  const values = eventValues(input);
+  const id = randomUUID();
+  eventWrite(() => db.prepare(`
+    INSERT INTO events (id, event_code, name, venue, category, date_time, ticket_price_cents, seats_available, description, image_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, values.event_code, values.name, values.venue, values.category, values.date_time,
+    values.ticket_price_cents, values.seats_available, values.description, values.image_key));
+  return publicEvent({ id, ...values, deleted_at: null });
+}
+
+function updateEvent(db: DatabaseSync, id: string, rest: unknown) {
+  const input = objectInput(rest);
+  return writeTransaction(db, () => {
+    const event = readEvent(db, id);
+    const values = eventValues({ ...publicEvent(event), ...input });
+    eventWrite(() => db.prepare(`
+      UPDATE events SET
+        event_code = ?, name = ?, venue = ?, category = ?, date_time = ?, ticket_price_cents = ?,
+        seats_available = ?, description = ?, image_key = ?
+      WHERE id = ?
+    `).run(values.event_code, values.name, values.venue, values.category, values.date_time,
+      values.ticket_price_cents, values.seats_available, values.description, values.image_key, id));
+    return publicEvent({ ...event, ...values });
+  });
+}
+
+function archiveEvent(db: DatabaseSync, id: string, timestamp: string) {
+  const result = db.prepare('UPDATE events SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(timestamp, id);
+  if (result.changes === 0) throw new ApiError(404, 'EVENT_NOT_FOUND', 'Event not found.');
+}
+
+function addSeats(db: DatabaseSync, id: string, input: unknown) {
+  const seats = seatCount(objectInput(input).seats, 'Seats to add');
+  return writeTransaction(db, () => {
+    const event = readEvent(db, id);
+    const available = event.seats_available + seats;
+    if (available > MAX_SEATS) invalid('Adding these seats exceeds the event inventory limit.');
+    db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(available, id);
+    return publicEvent({ ...event, seats_available: available });
+  });
+}
+
+function queryText(value: unknown, label: string) {
+  if (value === undefined || (typeof value === 'string' && !value.trim())) return undefined;
+  return textInput(value, label, 160);
+}
+
+function queryPrice(value: unknown, label: string) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !/^\d+(?:\.\d{1,2})?$/.test(value.trim())) invalid(`${label} must be a decimal price.`);
+  return priceInCents(Number(value), label);
+}
+
+function findEvents(db: DatabaseSync, query: Record<string, unknown>, now: Date, isAdmin: boolean) {
+  const { includePast } = query;
+  if (includePast !== undefined && includePast !== 'true' && includePast !== 'false') {
+    invalid('includePast must be true or false.');
+  }
+  if (includePast === 'true' && !isAdmin) throw new ApiError(403, 'FORBIDDEN', 'An administrator account is required.');
+
+  const filters = ['deleted_at IS NULL'];
+  const parameters: SQLInputValue[] = [];
+  function where(clause: string, ...values: SQLInputValue[]) {
+    filters.push(clause);
+    parameters.push(...values);
+  }
+
+  if (includePast !== 'true') where('date_time > ?', now.toISOString());
+
+  const name = queryText(query.name, 'Name');
+  const venue = queryText(query.venue, 'Venue');
+  const category = queryText(query.category, 'Category');
+  const keyword = queryText(query.q, 'Keyword')?.toLowerCase();
+  const from = query.from === undefined ? undefined : isoDate(query.from, 'From date', 'start');
+  const to = query.to === undefined ? undefined : isoDate(query.to, 'To date', 'end');
+  const min = queryPrice(query.minPrice, 'Minimum price');
+  const max = queryPrice(query.maxPrice, 'Maximum price');
+
+  if (from !== undefined && to !== undefined && from > to) invalid('From date must be on or before the to date.');
+  if (min !== undefined && max !== undefined && min > max) invalid('Minimum price must not exceed maximum price.');
+  if (name) where('instr(fold_case(name), ?) > 0', name.toLowerCase());
+  if (venue) where('instr(fold_case(venue), ?) > 0', venue.toLowerCase());
+  if (category) where('fold_case(category) = ?', category.toLowerCase());
+  if (keyword) where('(instr(fold_case(name), ?) > 0 OR instr(fold_case(venue), ?) > 0 OR instr(fold_case(category), ?) > 0 OR instr(fold_case(event_code), ?) > 0)', keyword, keyword, keyword, keyword);
+  if (from !== undefined) where('date_time >= ?', from);
+  if (to !== undefined) where('date_time <= ?', to);
+  if (min !== undefined) where('ticket_price_cents >= ?', min);
+  if (max !== undefined) where('ticket_price_cents <= ?', max);
+
+  const rows = db.prepare(`
+    SELECT * FROM events WHERE ${filters.join(' AND ')}
+    ORDER BY date_time, name COLLATE NOCASE, id
+  `).all(...parameters) as EventRow[];
+  return rows.map(publicEvent);
+}
+
+export function eventRoutes(db: DatabaseSync, now: () => Date) {
+  const router = Router();
+
+  router.get(['/', '/search'], (request, response) => {
+    response.json({ events: findEvents(db, request.query, now(), response.locals.user.role === 'admin') });
+  });
+  router.post('/', adminOnly, (request, response) => {
+    response.status(201).json({ event: createEvent(db, request.body) });
+  });
+  router.get('/:id', (request, response) => {
+    response.json({ event: publicEvent(readEvent(db, request.params.id)) });
+  });
+  router.put('/:id', adminOnly, (request, response) => {
+    response.json({ event: updateEvent(db, request.params.id, request.body) });
+  });
+  router.delete('/:id', adminOnly, (request, response) => {
+    archiveEvent(db, request.params.id, now().toISOString());
+    response.status(204).end();
+  });
+  router.post('/:id/add-seats', adminOnly, (request, response) => {
+    response.json({ event: addSeats(db, request.params.id, request.body) });
+  });
+
+  return router;
+}

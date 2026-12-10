@@ -1,8 +1,9 @@
 import express from 'express';
 import type { ErrorRequestHandler } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
-import { authRoutes } from './auth.ts';
+import { authenticate, authRoutes } from './auth.ts';
 import { ApiError } from './errors.ts';
+import { eventRoutes } from './events.ts';
 
 export type AppOptions = {
   db: DatabaseSync;
@@ -33,7 +34,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   response.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } });
 };
 
-export function createApp({ db, jwtSecret }: AppOptions) {
+export function createApp({ db, jwtSecret, now = () => new Date() }: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (_request, response, next) => {
@@ -43,6 +44,7 @@ export function createApp({ db, jwtSecret }: AppOptions) {
   app.use('/api', express.json({ limit: '32kb' }));
   app.get('/api/health', (_request, response) => { response.json({ status: 'ok' }); });
   app.use('/api/auth', authRoutes(db, jwtSecret));
+  app.use('/api/events', authenticate(db, jwtSecret), eventRoutes(db, now));
   app.use('/api', (_request, _response, next) => {
     next(new ApiError(404, 'NOT_FOUND', 'Route not found.'));
   });

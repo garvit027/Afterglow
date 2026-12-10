@@ -7,6 +7,7 @@ import { ApiError } from './errors.ts';
 import { publicEvent, readEvent, setEventAvailability } from './events.ts';
 import type { EventRow } from './events.ts';
 import { objectInput, seatCount } from './input.ts';
+import { bookingSelection, releaseLayout, reserveLayout } from './layouts.ts';
 
 type BookingRow = {
   id: string;
@@ -16,9 +17,11 @@ type BookingRow = {
   total_price_cents: number;
   booked_at: string;
   status: 'confirmed' | 'cancelled';
+  seat_allocation: string | null;
 };
 
 function publicBooking(booking: Omit<BookingRow, 'user_id'>, event: ReturnType<typeof publicEvent>) {
+  const selection = bookingSelection(booking.seat_allocation);
   return {
     id: booking.id,
     eventId: booking.event_id,
@@ -26,6 +29,7 @@ function publicBooking(booking: Omit<BookingRow, 'user_id'>, event: ReturnType<t
     totalPrice: booking.total_price_cents / 100,
     bookedAt: booking.booked_at,
     status: booking.status,
+    ...(selection ? { selection } : {}),
     event,
   };
 }
@@ -36,31 +40,30 @@ function requireFutureEvent(event: EventRow, timestamp: string) {
 
 export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{ id: string }> {
   return (request, response) => {
-    const tickets = seatCount(objectInput(request.body).tickets, 'Tickets');
+    const input = objectInput(request.body);
+    const tickets = seatCount(input.tickets, 'Tickets');
     const result = writeTransaction(db, () => {
       const event = readEvent(db, request.params.id);
       const timestamp = now().toISOString();
       requireFutureEvent(event, timestamp);
-      if (tickets > event.seats_available) {
-        throw new ApiError(409, 'INSUFFICIENT_SEATS',
-          event.seats_available === 0 ? 'This event is sold out.' : `Only ${event.seats_available} tickets are available.`);
-      }
-
+      const id = randomUUID();
+      const { priceCents, allocation } = reserveLayout(db, event, id, tickets, input);
       const available = event.seats_available - tickets;
       const booking: BookingRow = {
-        id: randomUUID(),
+        id,
         user_id: response.locals.user.id,
         event_id: event.id,
         tickets,
-        total_price_cents: event.ticket_price_cents * tickets,
+        total_price_cents: priceCents * tickets,
         booked_at: timestamp,
         status: 'confirmed',
+        seat_allocation: allocation,
       };
       const updatedEvent = setEventAvailability(db, event, available);
       db.prepare(`
-        INSERT INTO bookings (id, user_id, event_id, tickets, total_price_cents, booked_at, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(booking.id, booking.user_id, booking.event_id, tickets, booking.total_price_cents, timestamp, booking.status);
+        INSERT INTO bookings (id, user_id, event_id, tickets, total_price_cents, booked_at, status, seat_allocation)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(booking.id, booking.user_id, booking.event_id, tickets, booking.total_price_cents, timestamp, booking.status, allocation);
 
       return { booking: publicBooking(booking, updatedEvent), event: updatedEvent };
     });
@@ -69,10 +72,10 @@ export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{
 }
 
 function listBookings(db: DatabaseSync, userId: string) {
-  type HistoryRow = EventRow & Pick<BookingRow, 'tickets' | 'total_price_cents' | 'booked_at' | 'status'> & { booking_id: string };
+  type HistoryRow = EventRow & Pick<BookingRow, 'tickets' | 'total_price_cents' | 'booked_at' | 'status' | 'seat_allocation'> & { booking_id: string };
   const rows = db.prepare(`
     SELECT events.*, bookings.id AS booking_id, bookings.tickets, bookings.total_price_cents,
-      bookings.booked_at, bookings.status
+      bookings.booked_at, bookings.status, bookings.seat_allocation
     FROM bookings JOIN events ON events.id = bookings.event_id
     WHERE bookings.user_id = ? ORDER BY bookings.booked_at DESC, bookings.id
   `).all(userId) as HistoryRow[];
@@ -93,6 +96,7 @@ function cancelBooking(db: DatabaseSync, id: string, userId: string, now: () => 
     const event = readEvent(db, booking.event_id, true);
     requireFutureEvent(event, now().toISOString());
     const available = event.seats_available + booking.tickets;
+    releaseLayout(db, event, booking.id, booking.tickets, booking.seat_allocation);
     db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(id);
     const updatedEvent = setEventAvailability(db, event, available);
     return { booking: publicBooking({ ...booking, status: 'cancelled' }, updatedEvent), event: updatedEvent };

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-function migrateListingColumns(db: DatabaseSync) {
+function migrateColumns(db: DatabaseSync) {
   writeTransaction(db, () => {
     const columns = db.prepare('PRAGMA table_info(events)').all() as { name: string }[];
     const existing = new Set(columns.map(({ name }) => name));
@@ -14,6 +14,10 @@ function migrateListingColumns(db: DatabaseSync) {
     if (!existing.has('title_code')) {
       db.exec(`ALTER TABLE events ADD COLUMN title_code TEXT
         CHECK (title_code IS NULL OR (kind = 'movie' AND length(title_code) BETWEEN 1 AND 40))`);
+    }
+    const bookingColumns = db.prepare('PRAGMA table_info(bookings)').all() as { name: string }[];
+    if (!bookingColumns.some(({ name }) => name === 'seat_allocation')) {
+      db.exec('ALTER TABLE bookings ADD COLUMN seat_allocation TEXT CHECK (seat_allocation IS NULL OR json_valid(seat_allocation))');
     }
     db.exec('CREATE INDEX IF NOT EXISTS events_catalog_by_kind ON events (kind, date_time, id) WHERE deleted_at IS NULL');
   });
@@ -59,11 +63,38 @@ export function openDatabase(path: string) {
         status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled'))
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS live_section_inventory (
+        event_id TEXT PRIMARY KEY REFERENCES events (id),
+        floor INTEGER NOT NULL CHECK (floor >= 0),
+        front INTEGER NOT NULL CHECK (front >= 0),
+        balcony INTEGER NOT NULL CHECK (balcony >= 0)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS movie_layouts (
+        event_id TEXT PRIMARY KEY REFERENCES events (id),
+        slot_count INTEGER NOT NULL CHECK (slot_count BETWEEN 0 AND 1000000)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS movie_seat_blocks (
+        event_id TEXT NOT NULL REFERENCES movie_layouts (event_id) ON DELETE CASCADE,
+        first_slot INTEGER NOT NULL CHECK (first_slot BETWEEN 1 AND 1000000),
+        last_slot INTEGER NOT NULL CHECK (last_slot BETWEEN first_slot AND 1000000),
+        purpose TEXT NOT NULL CHECK (purpose IN ('booked', 'legacy', 'removed')),
+        booking_id TEXT REFERENCES bookings (id) DEFERRABLE INITIALLY DEFERRED,
+        PRIMARY KEY (event_id, first_slot),
+        CHECK ((purpose = 'booked') = (booking_id IS NOT NULL))
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS movie_blocks_by_purpose
+        ON movie_seat_blocks (event_id, purpose, first_slot);
+      CREATE INDEX IF NOT EXISTS movie_blocks_by_booking
+        ON movie_seat_blocks (booking_id) WHERE booking_id IS NOT NULL;
+
       CREATE INDEX IF NOT EXISTS bookings_by_user ON bookings (user_id, booked_at DESC, id);
       CREATE INDEX IF NOT EXISTS bookings_confirmed_by_event ON bookings (event_id) WHERE status = 'confirmed';
       CREATE INDEX IF NOT EXISTS events_catalog ON events (date_time, id) WHERE deleted_at IS NULL;
     `);
-    migrateListingColumns(db);
+    migrateColumns(db);
     db.function('fold_case', { deterministic: true }, (value) => String(value).toLowerCase());
     return db;
   } catch (error) {
@@ -74,9 +105,17 @@ export function openDatabase(path: string) {
 
 export function writeTransaction<T>(db: DatabaseSync, write: () => T): T {
   // Take the writer lock before reading current inventory so competing processes cannot share a snapshot.
-  db.exec('BEGIN IMMEDIATE');
+  return transaction(db, 'BEGIN IMMEDIATE', write);
+}
+
+export function readTransaction<T>(db: DatabaseSync, read: () => T): T {
+  return transaction(db, 'BEGIN', read);
+}
+
+function transaction<T>(db: DatabaseSync, begin: 'BEGIN' | 'BEGIN IMMEDIATE', action: () => T): T {
+  db.exec(begin);
   try {
-    const result = write();
+    const result = action();
     db.exec('COMMIT');
     return result;
   } catch (error) {

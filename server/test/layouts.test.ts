@@ -45,7 +45,7 @@ test('layout is protected; a live layout partitions inventory and uses section-s
 });
 
 test('reserves and restores the exact live section and retains price and selection in history', async (t) => {
-  const { api, guest, book, cancel, layout, setSeats, addSeats } = await setup(t, 'live');
+  const { api, admin, guest, path, book, cancel, layout, setSeats, addSeats } = await setup(t, 'live');
   const reserved = await book({ tickets: 2, sectionId: 'front' });
   assert.equal(reserved.status, 201);
   assert.equal(reserved.body.booking.totalPrice, 54);
@@ -54,7 +54,9 @@ test('reserves and restores the exact live section and retains price and selecti
 
   assert.equal((await setSeats(2)).status, 200);
   assert.equal((await addSeats(1)).status, 200);
+  assert.equal((await api(path, { method: 'PUT', token: admin, body: { ticketPrice: 30 } })).status, 200);
   const before = liveSections(await layout());
+  assert.equal(before.front.ticketPrice, 40.5);
   const cancelled = await cancel(reserved.body.booking.id);
   assert.equal(cancelled.status, 200);
   const after = liveSections(await layout());
@@ -63,6 +65,7 @@ test('reserves and restores the exact live section and retains price and selecti
   const history = (await api('/bookings/me', { token: guest })).body.bookings;
   assert.deepEqual(history[0].selection, reserved.body.booking.selection);
   assert.equal(history[0].status, 'cancelled');
+  assert.equal(history[0].totalPrice, 54);
 });
 
 test('pages large movie layouts with stable numbered IDs and requires a valid page', async (t) => {
@@ -190,4 +193,58 @@ test('an event with assigned tickets keeps its type until those tickets have bee
   const conversion = await changeKind();
   assert.equal(conversion.status, 200);
   assert.equal(conversion.body.event.kind, 'live');
+});
+
+
+test('cancels an old booking before the movie layout has been initialized', async (t) => {
+  const { db, api, guest, event, cancel, layout } = await setup(t, 'movie');
+  const legacyId = 'uninitialized-booking';
+  const owner = (await api('/auth/me', { token: guest })).body.user.id;
+  insertLegacyBooking(db, legacyId, event.id, owner);
+
+  const result = await cancel(legacyId);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.booking.selection, undefined);
+  assert.equal(freeSeats(await layout()).length, 12);
+});
+
+test('adds cinema seats to an empty map and creates another bounded page when needed', async (t) => {
+  const { layout, addSeats } = await setup(t, 'movie', 0);
+  assert.deepEqual(await layout(), { kind: 'movie', page: 1, pageCount: 1, ticketPrice: 20, rows: [] });
+  assert.equal((await addSeats(81)).status, 200);
+  assert.equal(freeSeats(await layout()).length, 80);
+  const second = await layout(2);
+  assert.equal(second.pageCount, 2);
+  assert.deepEqual(freeSeats(second).map(({ id }) => id), ['I1']);
+});
+
+test('a failed booking write rolls back the numbered seat claim', async (t) => {
+  const { db, book, layout } = await setup(t, 'movie');
+  db.exec(`
+    CREATE TRIGGER fail_assigned_booking BEFORE INSERT ON bookings
+    BEGIN
+      SELECT RAISE(ABORT, 'Injected assignment write failure');
+    END;
+  `);
+  t.mock.method(console, 'error', () => {});
+  assert.equal((await book({ tickets: 1, seatIds: ['A1'] })).status, 500);
+  assert.equal(freeSeats(await layout()).length, 12);
+  db.exec('DROP TRIGGER fail_assigned_booking');
+  assert.equal((await book({ tickets: 1, seatIds: ['A1'] })).status, 201);
+});
+
+test('unassigned reservations keep working when an administrator changes the listing type', async (t) => {
+  const { api, admin, path, book, cancel, layout } = await setup(t, 'live');
+  const old = await book({ tickets: 3 });
+  assert.equal(old.status, 201);
+  const convert = (kind: 'live' | 'movie') => api(path, { token: admin, method: 'PUT', body: { kind } });
+  assert.equal((await convert('movie')).status, 200);
+  assert.equal(freeSeats(await layout()).length, 9);
+  const second = await book({ tickets: 2 });
+  assert.equal(second.status, 201);
+  assert.equal((await convert('live')).status, 200);
+  assert.equal((await cancel(second.body.booking.id)).status, 200);
+  assert.equal((await cancel(old.body.booking.id)).status, 200);
+  const sections = liveSections(await layout());
+  assert.equal(sections.floor.seatsAvailable + sections.front.seatsAvailable + sections.balcony.seatsAvailable, 12);
 });

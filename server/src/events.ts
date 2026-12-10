@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { Router } from 'express';
 import { adminOnly } from './auth.ts';
-import { writeTransaction } from './database.ts';
+import { readTransaction, writeTransaction } from './database.ts';
 import { ApiError, invalid, isUniqueViolation } from './errors.ts';
+import { readLayout, resetLayout, resizeLayout } from './layouts.ts';
 import { isoDate, MAX_SEATS, nullableText, objectInput, priceInCents, seatCount, textInput } from './input.ts';
 
 type ListingKind = 'live' | 'movie';
@@ -130,6 +131,8 @@ function updateEvent(db: DatabaseSync, id: string, rest: unknown) {
     const clearMovieFields = input.kind === 'live' ? { runtimeMinutes: null, titleCode: null } : {};
     const values = eventValues({ ...publicEvent(event), ...clearMovieFields, ...input });
     if (input.seatsAvailable !== undefined) validateCapacity(db, id, values.seats_available);
+    if (event.kind !== values.kind) resetLayout(db, event);
+    else if (input.seatsAvailable !== undefined) resizeLayout(db, event, values.seats_available);
     eventWrite(() => db.prepare(`
       UPDATE events SET
         event_code = ?, name = ?, venue = ?, category = ?, date_time = ?, ticket_price_cents = ?,
@@ -162,6 +165,7 @@ function addSeats(db: DatabaseSync, id: string, input: unknown) {
     const event = readEvent(db, id);
     const available = event.seats_available + seats;
     validateCapacity(db, id, available);
+    resizeLayout(db, event, available);
     return setEventAvailability(db, event, available);
   });
 }
@@ -230,6 +234,10 @@ export function eventRoutes(db: DatabaseSync, now: () => Date) {
   });
   router.post('/', adminOnly, (request, response) => {
     response.status(201).json({ event: createEvent(db, request.body) });
+  });
+  router.get('/:id/layout', (request, response) => {
+    const layout = readTransaction(db, () => readLayout(db, readEvent(db, request.params.id), request.query.page));
+    response.json({ layout });
   });
   router.get('/:id', (request, response) => {
     response.json({ event: publicEvent(readEvent(db, request.params.id)) });

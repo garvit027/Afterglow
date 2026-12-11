@@ -1,6 +1,6 @@
 # Afterglow
 
-Afterglow books **live events and movie screenings**. Guests can compare listings, choose a live venue section or numbered cinema seats, review a price from the server, and confirm a reservation. My Bookings separates upcoming, past, and cancelled reservations and offers offline records and calendar downloads. Admins can search and filter inventory, publish or edit listings, preview the effect of adding seats, and remove listings from discovery.
+Afterglow books **live events and movie screenings**. Guests can compare listings, choose a live venue section or numbered cinema seats, review a price from the server, and finish with a UPI or card test payment. My Bookings separates upcoming, past, and cancelled reservations and offers offline records and calendar downloads. Admins can search and filter inventory, publish or edit listings, preview the effect of adding seats, and remove listings from discovery.
 
 **On your radar** is a curated movie watchlist featuring Avengers: Doomsday, Dune: Part Three, Ramayana: Rise of a Legend, and King. Open **Details** for studio stills, posters, and character artwork, or play the official video from the card. King uses Red Chillies Entertainment’s title reveal. Saved picks stay in your browser. [Disney](https://movies.disney.com/avengers-doomsday) · [Warner Bros.](https://www.dunemovie.com/gallery/) · [Sony Pictures](https://ramayanariseofalegend.com/synopsis/) · [Prime Focus Studios](https://www.primefocusstudios.com/news/rama-unveiled) · [Red Chillies Entertainment](https://www.redchillies.com/movies/king)
 
@@ -12,8 +12,8 @@ The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Expr
 
 1. Search by name, venue, category, or code. Apply date and price filters, remove them individually, and sort the results. Open a live event's details to see its schedule, venue, and starting price.
 2. Choose a live section and ticket quantity, or select a movie showtime and numbered seats. The stage or screen marker gives the map its orientation. On the cinema map, arrow keys move between available seats and Space or Enter toggles a choice.
-3. Select **Review booking** to check the schedule, seat or section allocation, price per ticket, and total. The quote expires after five minutes or when the event starts, whichever comes first. This is a demo reservation with a $0 charge. Inventory remains available until confirmation.
-4. Select **Reserve tickets** to commit the reviewed selection. Afterglow asks for a new review if the price, schedule, or availability changed. If the response is interrupted, **Retry reservation** checks the same quote and recovers any booking already created by it.
+3. Select **Review booking** to check the schedule, seat or section allocation, price per ticket, and total. The quote expires after five minutes or when the event starts, whichever comes first. Afterglow asks for another review if the price, schedule, or availability changes before payment.
+4. Select **Continue to payment** to set aside the exact seats or section tickets for five minutes, or until the event starts. Choose UPI or card and complete a test payment. The hold becomes a reservation after payment is verified. An expired, cancelled, or declined hold releases its tickets. The local simulator lets you choose approval or decline without entering payment details.
 5. Download the reservation record or calendar entry from confirmation or **My Bookings**. Cancel eligible reservations before the event begins. Their records stay in history and their tickets become available again.
 
 The demo maps are schematic layouts generated from each listing's inventory. Live tickets admit the guest to a section. Cinema tickets reserve individual seats for the chosen showtime. The protected catalog shows the current listings and inventory after sign-in.
@@ -53,6 +53,19 @@ Use the demo credentials only with a local demo database. Public registration al
    ```
 
 The sign-in dialog shows Google when the provider is configured. Google accounts receive the customer role. If a password account already uses the same email address, sign in with your password. For deployment use an HTTPS callback on your app’s public origin and keep the client secret on the server. [Google OAuth web server flow](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+### Test UPI and card payments
+
+The default local gateway simulates UPI and card payments. Choose the method and approve or decline the test outcome. Checkout uses **₹85 per $1 as a fixed demo rate** to show the INR payment amount alongside the USD catalog total.
+
+To use Razorpay's hosted sandbox, generate a Test Mode key pair in the merchant dashboard, enable automatic capture for the test integration, and add the credentials to `server/.env`. Restart the API. The key ID must start with `rzp_test_`. Keep the secret in the server environment. [Razorpay Standard Checkout setup](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/)
+
+```dotenv
+RAZORPAY_KEY_ID=rzp_test_yourtestkey
+RAZORPAY_KEY_SECRET=your_test_secret
+```
+
+At hosted checkout, use `success@razorpay` or `failure@razorpay` for test UPI or select a card from Razorpay's published test card list. Razorpay requires an order total of at least ₹1. Afterglow verifies the callback and captured amount through the gateway. Late captures leave the hold expired. Use the Test Mode dashboard to inspect any late test transaction. [Razorpay test UPI and card details](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/#2-test-integration) · [Orders API](https://razorpay.com/docs/api/orders/create/)
 
 ### Run the services separately
 
@@ -114,11 +127,13 @@ Git history records failing backend specifications before their corresponding im
 
 ![Checkout review with selected live section, price, and reservation total](docs/screenshots/checkout-review.webp)
 
-![Booking confirmation with the reservation reference and download options](docs/screenshots/confirmation.webp)
+![Test UPI checkout with a five-minute payment hold and INR total](docs/screenshots/test-payment.webp)
+
+![Booking confirmation with test payment and reservation references](docs/screenshots/confirmation.webp)
 
 ![My Bookings filtered to upcoming reservations](docs/screenshots/booking-history.webp)
 
-<img src="docs/screenshots/mobile-seats.webp" width="390" alt="Movie showtime seat map on a phone"> <img src="docs/screenshots/mobile-review.webp" width="390" alt="Movie seats and totals on the mobile booking review screen">
+<img src="docs/screenshots/mobile-seats.webp" width="390" alt="Movie showtime seat map on a phone"> <img src="docs/screenshots/mobile-payment.webp" width="390" alt="Movie seats held for a test card payment on a phone">
 
 ### Admin inventory
 
@@ -138,4 +153,4 @@ OpenAI ImageGen generated the live-event and fictional screening artwork shipped
 
 ### Workflow reflection
 
-AI made it faster to explore the UI and turn the assessment requirements into test cases. The checkout iteration used tests to pin down what happens when inventory or price changes during review and when a reservation succeeds but its response is lost. Browser checks against a real SQLite-backed server also exposed a focus restoration issue that was missed during code inspection. The history and test report make those decisions and results reproducible.
+AI made it faster to explore the UI and turn the assessment requirements into test cases. The checkout iterations used tests to pin down what happens when inventory or price changes during review, a confirmation response is lost, or a payment finishes after the hold expires. Browser checks against a real SQLite-backed server also exposed a focus restoration issue that was missed during code inspection. The history and test report make those decisions and results reproducible.

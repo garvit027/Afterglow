@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: Afterglow Ticket Booking API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     Discover live events and movie screenings, reserve tickets, and manage reservations.
-    Operations under Events and Bookings require a bearer token from registration
+    Operations under Events, Bookings, and Payments require a bearer token from registration
     or login. Event mutations are restricted to administrators.
 servers:
   - url: /
@@ -16,6 +16,7 @@ tags:
   - name: Authentication
   - name: Events
   - name: Bookings
+  - name: Payments
 security:
   - bearerAuth: []
 
@@ -473,7 +474,7 @@ paths:
       description: |
         Creates a quote for the signed-in account and event using the current section or screening price.
         It expires after five minutes or at the event start, whichever comes first. Issuing a quote leaves
-        inventory available to other customers. Demo confirmation records a reservation.
+        inventory available to other customers. Starting payment places the hold.
       requestBody:
         required: true
         content:
@@ -514,7 +515,7 @@ paths:
       - $ref: '#/components/parameters/EventId'
     post:
       tags: [Bookings]
-      summary: Reserve tickets
+      summary: Reserve tickets through the direct booking API
       operationId: bookEvent
       description: |
         Confirm a quote by sending only its ID. The server rechecks the event, selection, availability,
@@ -525,6 +526,8 @@ paths:
         Direct reservations still accept a positive whole quantity, with an optional live section or
         exact cinema seats. Each supplied seat ID must be unique, exist for this screening, and
         correspond to one ticket. Direct reservations use the current price at booking time.
+        Use the payment hold API after a quote enters payment. With Razorpay configured, paid
+        listings require the payment route. The local simulator preserves direct assessment calls.
       requestBody:
         required: true
         content:
@@ -624,7 +627,7 @@ paths:
       summary: Add seats to an event
       description: |
         Administrator access required. Increases availability by the supplied count.
-        Available seats and seats on confirmed bookings together must stay within 1,000,000.
+        Available, held, and confirmed seats together must stay within 1,000,000.
       operationId: addSeats
       requestBody:
         required: true
@@ -651,6 +654,162 @@ paths:
           $ref: '#/components/responses/EventNotFound'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/events/{id}/payment-holds:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [Payments]
+      summary: Hold the reviewed inventory for test payment
+      operationId: createPaymentHold
+      description: |
+        The authenticated owner starts payment for a current quote. The server validates the quote
+        and sets aside the reviewed seats or section capacity for up to five minutes, ending at the
+        event start if sooner. It returns the same hold when the quote is replayed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutConfirmationRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/PaymentHoldResult'
+        '201':
+          $ref: '#/components/responses/PaymentHoldResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PaymentNotFound'
+        '409':
+          $ref: '#/components/responses/PaymentConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/RazorpayMinimumTotal'
+
+  /api/payment-holds/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PaymentHoldId'
+    get:
+      tags: [Payments]
+      summary: Read or recover a payment hold
+      operationId: getPaymentHold
+      description: A held Razorpay order can be reconciled through its provider status if the browser lost the callback.
+      responses:
+        '200':
+          $ref: '#/components/responses/PaymentHoldResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PaymentNotFound'
+        '409':
+          $ref: '#/components/responses/PaymentConflict'
+        '502':
+          $ref: '#/components/responses/PaymentProviderError'
+
+  /api/payment-holds/{id}/order:
+    parameters:
+      - $ref: '#/components/parameters/PaymentHoldId'
+    post:
+      tags: [Payments]
+      summary: Begin a UPI or card test payment
+      operationId: createTestPaymentOrder
+      description: Create or recover the selected method's order for the held amount. Free reservations skip this operation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method]
+              properties:
+                method:
+                  $ref: '#/components/schemas/TestPaymentMethod'
+      responses:
+        '200':
+          description: Test provider order to open or simulate.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order]
+                properties:
+                  order:
+                    $ref: '#/components/schemas/TestPaymentOrder'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PaymentNotFound'
+        '409':
+          $ref: '#/components/responses/PaymentConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/RazorpayMinimumTotal'
+        '502':
+          $ref: '#/components/responses/PaymentProviderError'
+
+  /api/payment-holds/{id}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/PaymentHoldId'
+    post:
+      tags: [Payments]
+      summary: Verify a test payment and complete the reservation
+      operationId: confirmTestPayment
+      description: |
+        Captured Razorpay test payments require a verified checkout signature and matching provider
+        details. Simulator outcomes are accepted for simulator orders. A successful verification
+        before expiry confirms the booking once. Declined payments release their held inventory.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestPaymentConfirmation'
+      responses:
+        '200':
+          $ref: '#/components/responses/PaymentHoldResult'
+        '400':
+          description: The test outcome or gateway proof failed validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PaymentNotFound'
+        '409':
+          $ref: '#/components/responses/PaymentConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PaymentProviderError'
+
+  /api/payment-holds/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/PaymentHoldId'
+    post:
+      tags: [Payments]
+      summary: Release the inventory held for payment
+      operationId: cancelPaymentHold
+      description: Releases the active hold for its owner. Confirmed bookings use the booking cancellation route.
+      responses:
+        '200':
+          $ref: '#/components/responses/PaymentHoldResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PaymentNotFound'
+        '409':
+          $ref: '#/components/responses/PaymentConflict'
+        '502':
+          $ref: '#/components/responses/PaymentProviderError'
 
   /api/bookings/me:
     get:
@@ -732,6 +891,13 @@ components:
       in: path
       required: true
       description: The booking ID.
+      schema:
+        $ref: '#/components/schemas/Id'
+    PaymentHoldId:
+      name: id
+      in: path
+      required: true
+      description: The payment hold ID.
       schema:
         $ref: '#/components/schemas/Id'
     Keyword:
@@ -840,6 +1006,42 @@ components:
                 $ref: '#/components/schemas/Booking'
               event:
                 $ref: '#/components/schemas/Event'
+    PaymentHoldResult:
+      description: Current hold state, with its booking after confirmation.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [hold]
+            properties:
+              hold:
+                $ref: '#/components/schemas/PaymentHold'
+              booking:
+                $ref: '#/components/schemas/Booking'
+    PaymentNotFound:
+      description: The event, quote, or hold is unavailable to the signed-in account.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PaymentConflict:
+      description: The selection or quote changed, another hold is active, the hold ended, or payment verification requires another step.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PaymentProviderError:
+      description: The test gateway returned an invalid response or was unreachable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RazorpayMinimumTotal:
+      description: The Razorpay test amount is below the provider's minimum of ₹1. Code RAZORPAY_MINIMUM_TOTAL.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     ValidationError:
       description: The request failed validation. Code VALIDATION_ERROR.
       content:
@@ -1211,6 +1413,112 @@ components:
         event:
           $ref: '#/components/schemas/Event'
           description: Event details and availability at the time of review.
+    PaymentHold:
+      type: object
+      required: [id, quoteId, eventId, tickets, unitPrice, totalPrice, provider, amountMinor, currency, expiresAt, status, event]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        quoteId:
+          $ref: '#/components/schemas/Id'
+        eventId:
+          $ref: '#/components/schemas/Id'
+        tickets:
+          $ref: '#/components/schemas/PositiveCount'
+        unitPrice:
+          $ref: '#/components/schemas/Price'
+        totalPrice:
+          $ref: '#/components/schemas/CurrencyAmount'
+          description: The reviewed catalog total in USD.
+        amountMinor:
+          type: integer
+          minimum: 0
+          description: The test payment total in paise. The fixed test rate converts one USD cent to 85 paise.
+        currency:
+          const: INR
+        provider:
+          type: string
+          enum: [simulator, razorpay, free]
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+          description: The earlier of five minutes after hold creation and the event start.
+        status:
+          type: string
+          enum: [held, confirmed, expired, cancelled, failed]
+        method:
+          $ref: '#/components/schemas/TestPaymentMethod'
+        selection:
+          $ref: '#/components/schemas/BookingSelection'
+        event:
+          $ref: '#/components/schemas/Event'
+    TestPaymentMethod:
+      type: string
+      enum: [upi, card]
+    TestPaymentProvider:
+      type: string
+      enum: [simulator, razorpay]
+    TestPaymentOrder:
+      type: object
+      required: [provider, orderId, method, amountMinor, currency]
+      properties:
+        provider:
+          $ref: '#/components/schemas/TestPaymentProvider'
+        orderId:
+          type: string
+        method:
+          $ref: '#/components/schemas/TestPaymentMethod'
+        amountMinor:
+          type: integer
+          minimum: 1
+        currency:
+          const: INR
+        keyId:
+          type: string
+          pattern: '^rzp_test_[A-Za-z0-9]+$'
+          description: Public key ID for hosted Razorpay checkout.
+    TestPaymentConfirmation:
+      oneOf:
+        - type: object
+          required: [method, outcome]
+          properties:
+            method:
+              $ref: '#/components/schemas/TestPaymentMethod'
+            outcome:
+              enum: [success, failure]
+        - type: object
+          required: [razorpay_order_id, razorpay_payment_id, razorpay_signature]
+          properties:
+            method:
+              $ref: '#/components/schemas/TestPaymentMethod'
+            razorpay_order_id:
+              type: string
+            razorpay_payment_id:
+              type: string
+            razorpay_signature:
+              type: string
+        - type: object
+          required: [method, outcome]
+          properties:
+            method:
+              const: free
+            outcome:
+              const: success
+    TestPaymentReceipt:
+      type: object
+      required: [provider, method, amountMinor, currency, reference]
+      properties:
+        provider:
+          $ref: '#/components/schemas/TestPaymentProvider'
+        method:
+          $ref: '#/components/schemas/TestPaymentMethod'
+        amountMinor:
+          type: integer
+          minimum: 1
+        currency:
+          const: INR
+        reference:
+          type: string
+          description: Test payment identifier, preserved in booking history.
     BookingSelection:
       oneOf:
         - $ref: '#/components/schemas/LiveBookingSelection'
@@ -1267,6 +1575,8 @@ components:
         selection:
           $ref: '#/components/schemas/BookingSelection'
           description: Snapshot of the requested section or seats, preserved after cancellation. Omitted for quantity-only bookings.
+        payment:
+          $ref: '#/components/schemas/TestPaymentReceipt'
         event:
           $ref: '#/components/schemas/Event'
           description: Current event details, including archived events referenced by a booking.

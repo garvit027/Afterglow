@@ -1,6 +1,6 @@
 # Afterglow
 
-Afterglow books **live events and movie screenings**. For a live event, guests choose a venue section and ticket count. For a movie, they choose a cinema showtime and numbered seats. Both support calendar downloads and booking history. Admins can publish and edit listings, add seats, and remove listings from discovery.
+Afterglow books **live events and movie screenings**. Guests can compare listings, choose a live venue section or numbered cinema seats, review a price from the server, and confirm a reservation. My Bookings separates upcoming, past, and cancelled reservations and offers offline records and calendar downloads. Admins can search and filter inventory, publish or edit listings, preview the effect of adding seats, and remove listings from discovery.
 
 **On your radar** is a curated movie watchlist featuring Avengers: Doomsday, Dune: Part Three, Ramayana: Rise of a Legend, and King. Open **Details** for studio stills, posters, and character artwork, or play the official video from the card. King uses Red Chillies Entertainment’s title reveal. Saved picks stay in your browser. [Disney](https://movies.disney.com/avengers-doomsday) · [Warner Bros.](https://www.dunemovie.com/gallery/) · [Sony Pictures](https://ramayanariseofalegend.com/synopsis/) · [Prime Focus Studios](https://www.primefocusstudios.com/news/rama-unveiled) · [Red Chillies Entertainment](https://www.redchillies.com/movies/king)
 
@@ -8,13 +8,15 @@ The trailer player loads from YouTube on request. Each preview includes a direct
 
 The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and file-backed SQLite on the backend. Each booking records its confirmed total and selected section or seat numbers. The API checks availability and records the booking in a single transaction. Cancelling a booking returns its inventory.
 
-## Choose a section or seat
+## From discovery to reservation
 
-- For a live event, use the venue map or section list to compare prices and availability, then choose a ticket quantity. The demo sections use open seating within the selected area.
-- For a movie, choose a showtime and tap the seats you want. The screen marker gives their orientation. The seat map distinguishes recommended, occupied, and selected seats.
-- The map shows availability when it loads. Confirmation checks the selection again and refreshes the map if another customer booked it first. Confirmation and **My Bookings** display the reserved section or seat numbers.
+1. Search by name, venue, category, or code. Apply date and price filters, remove them individually, and sort the results. Open a live event's details to see its schedule, venue, and starting price.
+2. Choose a live section and ticket quantity, or select a movie showtime and numbered seats. The stage or screen marker gives the map its orientation. On the cinema map, arrow keys move between available seats and Space or Enter toggles a choice.
+3. Select **Review booking** to check the schedule, seat or section allocation, price per ticket, and total. The quote expires after five minutes or when the event starts, whichever comes first. This is a demo reservation with a $0 charge. Inventory remains available until confirmation.
+4. Select **Reserve tickets** to commit the reviewed selection. Afterglow asks for a new review if the price, schedule, or availability changed. If the response is interrupted, **Retry reservation** checks the same quote and recovers any booking already created by it.
+5. Download the reservation record or calendar entry from confirmation or **My Bookings**. Cancel eligible reservations before the event begins. Their records stay in history and their tickets become available again.
 
-The demo maps are schematic layouts generated from each listing’s inventory.
+The demo maps are schematic layouts generated from each listing's inventory. Live tickets admit the guest to a section. Cinema tickets reserve individual seats for the chosen showtime. The protected catalog shows the current listings and inventory after sign-in.
 
 ## Run locally
 
@@ -92,6 +94,10 @@ Git history records failing backend specifications before their corresponding im
 
 ![Afterglow event catalog on desktop](docs/screenshots/catalog.webp)
 
+![Upcoming events sorted by price with an applied price filter](docs/screenshots/discovery-filters.webp)
+
+![Neon Nights event details with venue, schedule, and starting price](docs/screenshots/event-details.webp)
+
 ### Movies and showtimes
 
 ![Afterglow cinema home and personalised movie watchlist](docs/screenshots/movies.webp)
@@ -106,13 +112,19 @@ Git history records failing backend specifications before their corresponding im
 
 ![Movie showtime seat map with occupied and selected seats](docs/screenshots/movie-seats.webp)
 
-<img src="docs/screenshots/mobile-seats.webp" width="390" alt="Movie showtime seat map on a phone">
+![Checkout review with selected live section, price, and reservation total](docs/screenshots/checkout-review.webp)
 
-![Afterglow confirmation with booking details and calendar download](docs/screenshots/confirmation.webp)
+![Booking confirmation with the reservation reference and download options](docs/screenshots/confirmation.webp)
+
+![My Bookings filtered to upcoming reservations](docs/screenshots/booking-history.webp)
+
+<img src="docs/screenshots/mobile-seats.webp" width="390" alt="Movie showtime seat map on a phone"> <img src="docs/screenshots/mobile-review.webp" width="390" alt="Movie seats and totals on the mobile booking review screen">
 
 ### Admin inventory
 
 ![Afterglow admin event management](docs/screenshots/admin.webp)
+
+![Admin seat addition with a preview of current and projected availability](docs/screenshots/admin-seats.webp)
 
 ### Mobile discovery
 
@@ -126,4 +138,4 @@ OpenAI ImageGen generated the live-event and fictional screening artwork shipped
 
 ### Workflow reflection
 
-AI made it faster to explore the UI and draft a thorough set of requirements and tests. The most important verification came from running the system against a real SQLite file and checking the browser flows. Writing the booking constraints as test cases first made the expected behavior concrete for race conditions, repeated cancellation, and event price changes. The history and tests show the decisions behind the implementation and give the reviewer a reproducible way to check them.
+AI made it faster to explore the UI and turn the assessment requirements into test cases. The checkout iteration used tests to pin down what happens when inventory or price changes during review and when a reservation succeeds but its response is lost. Browser checks against a real SQLite-backed server also exposed a focus restoration issue that was missed during code inspection. The history and test report make those decisions and results reproducible.

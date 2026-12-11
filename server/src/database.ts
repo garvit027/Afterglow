@@ -63,6 +63,20 @@ export function openDatabase(path: string) {
         status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled'))
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS checkout_quotes (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users (id),
+        event_id TEXT NOT NULL REFERENCES events (id),
+        total_price_cents INTEGER NOT NULL CHECK (total_price_cents BETWEEN 0 AND 100000000000000),
+        expires_at TEXT NOT NULL,
+        details_json TEXT CHECK (details_json IS NULL OR json_valid(details_json)),
+        booking_id TEXT UNIQUE REFERENCES bookings (id),
+        CHECK ((booking_id IS NULL) = (details_json IS NOT NULL))
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS unclaimed_quotes_by_expiration
+        ON checkout_quotes (expires_at) WHERE booking_id IS NULL;
+
       CREATE TABLE IF NOT EXISTS live_section_inventory (
         event_id TEXT PRIMARY KEY REFERENCES events (id),
         floor INTEGER NOT NULL CHECK (floor >= 0),

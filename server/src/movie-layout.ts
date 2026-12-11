@@ -122,26 +122,31 @@ function takeHighestFree(db: DatabaseSync, eventId: string, slots: number, count
   return selected;
 }
 
-export function reserveMovieSeats(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, selection: unknown) {
-  const slots = ensureLayout(db, event);
-  if (selection === undefined) {
-    addBlocks(db, event.id, takeHighestFree(db, event.id, slots, tickets), 'booked', bookingId);
-    return undefined;
-  }
+export function planMovieSeats(db: DatabaseSync, event: EventRow, tickets: number, selection: unknown) {
+  if (selection === undefined) return undefined;
   if (!Array.isArray(selection) || selection.length !== tickets) invalid('Choose exactly one seat for every ticket.');
   const selected = selection.map(seatNumber);
   if (new Set(selected).size !== selected.length) invalid('Choose a different seat for every ticket.');
-  if (selected.some((slot) => slot > slots)) invalid('Choose seats that exist for this screening.');
 
+  const state = readMovieState(db, event);
+  if (selected.some((slot) => slot > state.slotCount)) invalid('Choose seats that exist for this screening.');
   const nearestBlock = db.prepare(`
     SELECT last_slot FROM movie_seat_blocks WHERE event_id = ? AND first_slot <= ?
     ORDER BY first_slot DESC LIMIT 1
   `);
-  if (selected.some((slot) => Number(nearestBlock.get(event.id, slot)?.last_slot ?? 0) >= slot)) {
+  const isUnavailable = (slot: number) => state.legacy
+    ? slot >= state.legacy.first_slot
+    : Number(nearestBlock.get(event.id, slot)?.last_slot ?? 0) >= slot;
+  if (selected.some(isUnavailable)) {
     throw new ApiError(409, 'SEATS_UNAVAILABLE', 'Some selected seats are no longer available. Choose available seats.');
   }
-  addBlocks(db, event.id, selected.map((slot) => ({ first_slot: slot, last_slot: slot })), 'booked', bookingId);
-  return { kind: 'movie' as const, seatIds: selection as string[] };
+  return { slots: selected, selection: { kind: 'movie' as const, seatIds: selection as string[] } };
+}
+
+export function reserveMovieSeats(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, selected?: number[]) {
+  const slots = ensureLayout(db, event);
+  const ranges = selected?.map((slot) => ({ first_slot: slot, last_slot: slot })) ?? takeHighestFree(db, event.id, slots, tickets);
+  addBlocks(db, event.id, ranges, 'booked', bookingId);
 }
 
 export function releaseMovieSeats(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number) {

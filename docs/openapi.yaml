@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Afterglow Ticket Booking API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Discover live events and movie screenings, reserve tickets, and manage reservations.
     Operations under Events and Bookings require a bearer token from registration
@@ -463,6 +463,52 @@ paths:
         '404':
           $ref: '#/components/responses/EventNotFound'
 
+  /api/events/{id}/checkout:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [Bookings]
+      summary: Review the selection and current total
+      operationId: createCheckoutQuote
+      description: |
+        Creates a quote for the signed-in account and event using the current section or screening price.
+        It expires after five minutes or at the event start, whichever comes first. Issuing a quote leaves
+        inventory available to other customers. Demo confirmation records a reservation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingRequest'
+            example:
+              tickets: 2
+              seatIds: [A1, A2]
+      responses:
+        '201':
+          description: Checkout quote ready for review.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [quote]
+                properties:
+                  quote:
+                    $ref: '#/components/schemas/CheckoutQuote'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/EventNotFound'
+        '409':
+          description: The event started or the selection is unavailable. Codes EVENT_STARTED, INSUFFICIENT_SEATS, SECTION_UNAVAILABLE, or SEATS_UNAVAILABLE.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
   /api/events/{id}/book:
     parameters:
       - $ref: '#/components/parameters/EventId'
@@ -471,18 +517,30 @@ paths:
       summary: Reserve tickets
       operationId: bookEvent
       description: |
-        Reserves a positive whole ticket count for an upcoming event. A customer
-        can select a section for a live event or the exact seats for a screening.
-        Seat IDs must exist in the screening layout, be unique, and match the ticket count. Send only
-        tickets for a quantity-only reservation. The API checks availability and
-        computes the total from current pricing when the booking is made.
+        Confirm a quote by sending only its ID. The server rechecks the event, selection, availability,
+        and quoted total, then redeems it atomically with the booking write. Retry the same quote ID
+        after an interrupted response. A redeemed quote returns the same booking with its current
+        status and event availability, even after expiry or cancellation.
+
+        Direct reservations still accept a positive whole quantity, with an optional live section or
+        exact cinema seats. Each supplied seat ID must be unique, exist for this screening, and
+        correspond to one ticket. Direct reservations use the current price at booking time.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BookingRequest'
+              oneOf:
+                - $ref: '#/components/schemas/CheckoutConfirmationRequest'
+                - allOf:
+                    - $ref: '#/components/schemas/BookingRequest'
+                    - not:
+                        required: [quoteId]
             examples:
+              confirm:
+                summary: Confirm a reviewed checkout quote
+                value:
+                  quoteId: 5cde08d0-12a9-4f0f-9b4a-38575f7a17af
               quantity:
                 summary: Quantity-only reservation
                 value:
@@ -498,6 +556,9 @@ paths:
                   tickets: 2
                   seatIds: [A1, A2]
       responses:
+        '200':
+          $ref: '#/components/responses/BookingChange'
+          description: A previous confirmation for this quote, including the booking's current status and inventory.
         '201':
           $ref: '#/components/responses/BookingChange'
         '400':
@@ -505,14 +566,33 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          $ref: '#/components/responses/EventNotFound'
+          description: The event is unavailable (EVENT_NOT_FOUND) or the quote is unavailable for this account and event (QUOTE_NOT_FOUND).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '409':
-          description: The event has started, or the required section, seats, or quantity is unavailable.
+          description: The event started, tickets are unavailable, or checkout must be reviewed again due to expiry, event changes, or a different price.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
+                expiredQuote:
+                  value:
+                    error:
+                      code: QUOTE_EXPIRED
+                      message: This checkout quote expired. Review your tickets again.
+                changedCheckout:
+                  value:
+                    error:
+                      code: CHECKOUT_CHANGED
+                      message: The event details changed. Review your tickets again.
+                changedPrice:
+                  value:
+                    error:
+                      code: PRICE_CHANGED
+                      message: The ticket price changed. Review the new total before reserving.
                 insufficientSeats:
                   value:
                     error:
@@ -1095,6 +1175,42 @@ components:
           uniqueItems: true
           items:
             $ref: '#/components/schemas/CinemaSeatId'
+    CheckoutConfirmationRequest:
+      type: object
+      required: [quoteId]
+      not:
+        anyOf:
+          - required: [tickets]
+          - required: [sectionId]
+          - required: [seatIds]
+      properties:
+        quoteId:
+          $ref: '#/components/schemas/Id'
+    CheckoutQuote:
+      type: object
+      required: [id, eventId, tickets, unitPrice, totalPrice, expiresAt, event]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        eventId:
+          $ref: '#/components/schemas/Id'
+        tickets:
+          $ref: '#/components/schemas/PositiveCount'
+        unitPrice:
+          $ref: '#/components/schemas/Price'
+          description: The quoted ticket price in USD, including any applicable section premium.
+        totalPrice:
+          $ref: '#/components/schemas/CurrencyAmount'
+          description: The quoted total in USD.
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+          description: The earlier of five minutes after issuance and the event start in UTC.
+        selection:
+          $ref: '#/components/schemas/BookingSelection'
+          description: Requested section or seats when supplied.
+        event:
+          $ref: '#/components/schemas/Event'
+          description: Event details and availability at the time of review.
     BookingSelection:
       oneOf:
         - $ref: '#/components/schemas/LiveBookingSelection'

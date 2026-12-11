@@ -23,7 +23,7 @@ function readSections(db: DatabaseSync, event: EventRow): SectionInventory {
   return { floor, front, balcony: event.seats_available - floor - front };
 }
 
-function writeSections(db: DatabaseSync, event: EventRow, inventory: SectionInventory) {
+export function writeSections(db: DatabaseSync, event: EventRow, inventory: SectionInventory) {
   db.prepare(`
     INSERT INTO live_section_inventory (event_id, floor, front, balcony) VALUES (?, ?, ?, ?)
     ON CONFLICT (event_id) DO UPDATE SET floor = excluded.floor, front = excluded.front, balcony = excluded.balcony
@@ -56,20 +56,19 @@ function takeSections(inventory: SectionInventory, tickets: number, priority: re
   return taken;
 }
 
-export function reserveFromSections(db: DatabaseSync, event: EventRow, tickets: number, requestedSection: unknown) {
+export function planSectionReservation(db: DatabaseSync, event: EventRow, tickets: number, requestedSection: unknown) {
   const inventory = readSections(db, event);
   if (requestedSection === undefined) {
     const allocation = takeSections(inventory, tickets, DEFAULT_PRIORITY);
-    writeSections(db, event, inventory);
-    return { allocation, priceCents: event.ticket_price_cents };
+    return { allocation, inventory, priceCents: event.ticket_price_cents };
   }
   const id = SECTION_ORDER.find((section) => section === requestedSection);
   if (!id) invalid('Choose a valid venue section.');
   if (inventory[id] < tickets) throw new ApiError(409, 'SECTION_UNAVAILABLE', 'This section no longer has enough tickets.');
   const allocation = takeSections(inventory, tickets, [id]);
-  writeSections(db, event, inventory);
   return {
     allocation,
+    inventory,
     priceCents: sectionPrice(event, id),
     selection: { kind: 'live' as const, sectionId: id, sectionName: SECTIONS[id].name },
   };

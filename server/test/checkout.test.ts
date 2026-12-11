@@ -158,3 +158,40 @@ test('two database connections redeem a quote once and replay its booking after 
   assert.equal(replay.body.event.isDeleted, true);
   assert.equal((await list()).length, 1);
 });
+
+test('cleans up old unredeemed quotes while keeping successful confirmation retries valid', async (t) => {
+  const { checkout, confirm, time, list } = await setup(t);
+  const { quote: redeemed } = (await checkout({ tickets: 1 })).body;
+  const original = await confirm(redeemed.id);
+  assert.equal(original.status, 201);
+  const { quote: abandoned } = (await checkout({ tickets: 1 })).body;
+
+  time('2030-06-01T12:05:00.000Z');
+  assert.equal((await confirm(abandoned.id)).body.error.code, 'QUOTE_EXPIRED');
+  time('2030-06-02T12:06:00.000Z');
+  assert.equal((await checkout({ tickets: 1 })).status, 201);
+  assert.equal((await confirm(abandoned.id)).body.error.code, 'QUOTE_NOT_FOUND');
+  const replay = await confirm(redeemed.id);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.booking.id, original.body.booking.id);
+  assert.equal((await list()).length, 1);
+});
+
+test('confirmation rolls back the booking and seats if recording quote redemption fails', async (t) => {
+  const { api, db, guest, event, path, checkout, confirm, list } = await setup(t, 'movie');
+  const { quote } = (await checkout(MOVIE_CHOICE)).body;
+  db.exec(`
+    CREATE TRIGGER fail_quote_redemption BEFORE UPDATE OF booking_id ON checkout_quotes
+    BEGIN
+      SELECT RAISE(ABORT, 'Injected redemption write failure');
+    END;
+  `);
+  t.mock.method(console, 'error', () => {});
+  assert.equal((await confirm(quote.id)).status, 500);
+  assert.deepEqual(await list(), []);
+  assert.equal((await api(path, { token: guest })).body.event.seatsAvailable, event.seatsAvailable);
+  db.exec('DROP TRIGGER fail_quote_redemption');
+  const retried = await confirm(quote.id);
+  assert.equal(retried.status, 201);
+  assert.deepEqual(retried.body.booking.selection, quote.selection);
+});

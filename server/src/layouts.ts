@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { ApiError, invalid } from './errors.ts';
 import type { EventRow } from './events.ts';
-import { liveSections, releaseSections, reserveFromSections, resizeSections } from './live-layout.ts';
+import { liveSections, planSectionReservation, releaseSections, resizeSections, writeSections } from './live-layout.ts';
 import type { SectionId, SectionInventory } from './live-layout.ts';
-import { moviePage, releaseMovieSeats, reserveMovieSeats, resizeMovie } from './movie-layout.ts';
+import { moviePage, planMovieSeats, releaseMovieSeats, reserveMovieSeats, resizeMovie } from './movie-layout.ts';
 
-type BookingSelection =
+export type BookingSelection =
   | { kind: 'live'; sectionId: SectionId; sectionName: string }
   | { kind: 'movie'; seatIds: string[] };
 
@@ -30,10 +30,9 @@ export function bookingSelection(allocation: string | null): BookingSelection | 
   return allocation ? (JSON.parse(allocation) as SeatAllocation).selection : undefined;
 }
 
-export function reserveLayout(
+export function planLayout(
   db: DatabaseSync,
   event: EventRow,
-  bookingId: string,
   tickets: number,
   input: Record<string, unknown>,
 ) {
@@ -48,14 +47,19 @@ export function reserveLayout(
   }
 
   if (event.kind === 'live') {
-    const { priceCents, selection, allocation } = reserveFromSections(db, event, tickets, input.sectionId);
-    return { priceCents, allocation: JSON.stringify({ sections: allocation, selection } satisfies SeatAllocation) };
+    return { kind: 'live' as const, ...planSectionReservation(db, event, tickets, input.sectionId) };
   }
-  const selection = reserveMovieSeats(db, event, bookingId, tickets, input.seatIds);
-  return {
-    priceCents: event.ticket_price_cents,
-    allocation: selection ? JSON.stringify({ selection } satisfies SeatAllocation) : null,
-  };
+  const movie = planMovieSeats(db, event, tickets, input.seatIds);
+  return { kind: 'movie' as const, priceCents: event.ticket_price_cents, ...movie };
+}
+
+export function reserveLayout(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, plan: ReturnType<typeof planLayout>) {
+  if (plan.kind === 'live') {
+    writeSections(db, event, plan.inventory);
+    return JSON.stringify({ sections: plan.allocation, selection: plan.selection } satisfies SeatAllocation);
+  }
+  reserveMovieSeats(db, event, bookingId, tickets, plan.slots);
+  return plan.selection ? JSON.stringify({ selection: plan.selection } satisfies SeatAllocation) : null;
 }
 
 export function releaseLayout(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, allocation: string | null) {

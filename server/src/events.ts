@@ -53,6 +53,10 @@ export function readEvent(db: DatabaseSync, id: string, includeDeleted = false):
   return event;
 }
 
+export function requireFutureEvent(event: EventRow, timestamp: string) {
+  if (event.date_time <= timestamp) throw new ApiError(409, 'EVENT_STARTED', 'This event has already started.');
+}
+
 export function setEventAvailability(db: DatabaseSync, event: EventRow, seatsAvailable: number) {
   db.prepare('UPDATE events SET seats_available = ? WHERE id = ?').run(seatsAvailable, event.id);
   return publicEvent({ ...event, seats_available: seatsAvailable });

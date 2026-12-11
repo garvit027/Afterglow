@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import type { RequestHandler } from 'express';
+import { attachBookingToQuote, confirmationId, readQuote, requireQuotedTotal, reviewQuote } from './checkout.ts';
 import { writeTransaction } from './database.ts';
 import { ApiError } from './errors.ts';
-import { publicEvent, readEvent, setEventAvailability } from './events.ts';
+import { publicEvent, readEvent, requireFutureEvent, setEventAvailability } from './events.ts';
 import type { EventRow } from './events.ts';
 import { objectInput, seatCount } from './input.ts';
-import { bookingSelection, releaseLayout, reserveLayout } from './layouts.ts';
+import { bookingSelection, planLayout, releaseLayout, reserveLayout } from './layouts.ts';
 
 type BookingRow = {
   id: string;
@@ -34,27 +35,39 @@ function publicBooking(booking: Omit<BookingRow, 'user_id'>, event: ReturnType<t
   };
 }
 
-function requireFutureEvent(event: EventRow, timestamp: string) {
-  if (event.date_time <= timestamp) throw new ApiError(409, 'EVENT_STARTED', 'This event has already started.');
-}
-
 export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{ id: string }> {
   return (request, response) => {
     const input = objectInput(request.body);
-    const tickets = seatCount(input.tickets, 'Tickets');
+    const userId: string = response.locals.user.id;
+    const quoteId = confirmationId(input);
+    const legacyTickets = quoteId === undefined ? seatCount(input.tickets, 'Tickets') : undefined;
     const result = writeTransaction(db, () => {
-      const event = readEvent(db, request.params.id);
+      const quote = quoteId === undefined ? undefined : readQuote(db, quoteId, userId, request.params.id);
+      const event = readEvent(db, request.params.id, Boolean(quote?.booking_id));
+      if (quote?.booking_id) {
+        // Authenticated retries remain safe after a lost response, expiration, or cancellation.
+        const existing = db.prepare('SELECT * FROM bookings WHERE id = ?').get(quote.booking_id) as BookingRow;
+        const updatedEvent = publicEvent(event);
+        return { status: 200, booking: publicBooking(existing, updatedEvent), event: updatedEvent };
+      }
+
       const timestamp = now().toISOString();
+      const quotedChoice = quote ? reviewQuote(quote, event, timestamp) : undefined;
       requireFutureEvent(event, timestamp);
+      const tickets = quotedChoice?.tickets ?? legacyTickets!;
+      const plan = planLayout(db, event, tickets, quotedChoice ?? input);
+      const totalPrice = plan.priceCents * tickets;
+      if (quote) requireQuotedTotal(quote, totalPrice);
+
       const id = randomUUID();
-      const { priceCents, allocation } = reserveLayout(db, event, id, tickets, input);
+      const allocation = reserveLayout(db, event, id, tickets, plan);
       const available = event.seats_available - tickets;
       const booking: BookingRow = {
         id,
-        user_id: response.locals.user.id,
+        user_id: userId,
         event_id: event.id,
         tickets,
-        total_price_cents: priceCents * tickets,
+        total_price_cents: totalPrice,
         booked_at: timestamp,
         status: 'confirmed',
         seat_allocation: allocation,
@@ -64,10 +77,12 @@ export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{
         INSERT INTO bookings (id, user_id, event_id, tickets, total_price_cents, booked_at, status, seat_allocation)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(booking.id, booking.user_id, booking.event_id, tickets, booking.total_price_cents, timestamp, booking.status, allocation);
+      if (quote) attachBookingToQuote(db, quote.id, booking.id);
 
-      return { booking: publicBooking(booking, updatedEvent), event: updatedEvent };
+      return { status: 201, booking: publicBooking(booking, updatedEvent), event: updatedEvent };
     });
-    response.status(201).json(result);
+    const { status, ...body } = result;
+    response.status(status).json(body);
   };
 }
 

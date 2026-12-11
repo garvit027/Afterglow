@@ -59,11 +59,11 @@ function seatNumber(id: unknown) {
 
 function layoutBlocks(db: DatabaseSync, eventId: string, first: number, last: number) {
   return db.prepare(`
-    SELECT first_slot, last_slot FROM movie_seat_blocks
+    SELECT first_slot, last_slot FROM movie_unavailable_blocks
       WHERE event_id = ? AND first_slot BETWEEN ? AND ?
     UNION ALL
     SELECT first_slot, last_slot FROM (
-      SELECT first_slot, last_slot FROM movie_seat_blocks
+      SELECT first_slot, last_slot FROM movie_unavailable_blocks
         WHERE event_id = ? AND first_slot < ? ORDER BY first_slot DESC LIMIT 1
     ) WHERE last_slot >= ?
   `).all(eventId, first, last, eventId, first, first) as Range[];
@@ -110,7 +110,7 @@ function takeHighestFree(db: DatabaseSync, eventId: string, slots: number, count
     remaining -= length;
   };
   const occupied = db.prepare(`
-    SELECT first_slot, last_slot FROM movie_seat_blocks WHERE event_id = ? ORDER BY first_slot DESC
+    SELECT first_slot, last_slot FROM movie_unavailable_blocks WHERE event_id = ? ORDER BY first_slot DESC
   `).iterate(eventId) as IterableIterator<Range>;
   for (const block of occupied) {
     take(block.last_slot + 1);
@@ -131,7 +131,7 @@ export function planMovieSeats(db: DatabaseSync, event: EventRow, tickets: numbe
   const state = readMovieState(db, event);
   if (selected.some((slot) => slot > state.slotCount)) invalid('Choose seats that exist for this screening.');
   const nearestBlock = db.prepare(`
-    SELECT last_slot FROM movie_seat_blocks WHERE event_id = ? AND first_slot <= ?
+    SELECT last_slot FROM movie_unavailable_blocks WHERE event_id = ? AND first_slot <= ?
     ORDER BY first_slot DESC LIMIT 1
   `);
   const isUnavailable = (slot: number) => state.legacy
@@ -143,10 +143,31 @@ export function planMovieSeats(db: DatabaseSync, event: EventRow, tickets: numbe
   return { slots: selected, selection: { kind: 'movie' as const, seatIds: selection as string[] } };
 }
 
-export function reserveMovieSeats(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, selected?: number[]) {
+function movieClaimRanges(db: DatabaseSync, event: EventRow, tickets: number, selected?: number[]) {
   const slots = ensureLayout(db, event);
-  const ranges = selected?.map((slot) => ({ first_slot: slot, last_slot: slot })) ?? takeHighestFree(db, event.id, slots, tickets);
-  addBlocks(db, event.id, ranges, 'booked', bookingId);
+  return selected?.map((slot) => ({ first_slot: slot, last_slot: slot })) ?? takeHighestFree(db, event.id, slots, tickets);
+}
+
+export function reserveMovieSeats(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, selected?: number[]) {
+  addBlocks(db, event.id, movieClaimRanges(db, event, tickets, selected), 'booked', bookingId);
+}
+
+export function holdMovieSeats(db: DatabaseSync, event: EventRow, holdId: string, tickets: number, selected?: number[]) {
+  const ranges = movieClaimRanges(db, event, tickets, selected);
+  const insert = db.prepare('INSERT INTO movie_hold_blocks (event_id, first_slot, last_slot, hold_id) VALUES (?, ?, ?, ?)');
+  for (const range of ranges) insert.run(event.id, range.first_slot, range.last_slot, holdId);
+}
+
+export function releaseHeldMovieSeats(db: DatabaseSync, holdId: string) {
+  db.prepare('DELETE FROM movie_hold_blocks WHERE hold_id = ?').run(holdId);
+}
+
+export function confirmHeldMovieSeats(db: DatabaseSync, holdId: string, bookingId: string) {
+  db.prepare(`
+    INSERT INTO movie_seat_blocks (event_id, first_slot, last_slot, purpose, booking_id)
+    SELECT event_id, first_slot, last_slot, 'booked', ? FROM movie_hold_blocks WHERE hold_id = ?
+  `).run(bookingId, holdId);
+  releaseHeldMovieSeats(db, holdId);
 }
 
 export function releaseMovieSeats(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number) {

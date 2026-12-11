@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { Router } from 'express';
 import { adminOnly } from './auth.ts';
-import { readTransaction, writeTransaction } from './database.ts';
+import { readTransaction } from './database.ts';
 import { ApiError, invalid, isUniqueViolation } from './errors.ts';
+import { requireNoEventHolds, writeInventory } from './payment-inventory.ts';
 import { readLayout, resetLayout, resizeLayout } from './layouts.ts';
 import { isoDate, MAX_SEATS, nullableText, objectInput, priceInCents, seatCount, textInput } from './input.ts';
 
@@ -128,12 +129,14 @@ export function createEvent(db: DatabaseSync, input: unknown) {
   return publicEvent({ id, ...values, deleted_at: null });
 }
 
-function updateEvent(db: DatabaseSync, id: string, rest: unknown) {
+function updateEvent(db: DatabaseSync, id: string, rest: unknown, now: () => Date) {
   const input = objectInput(rest);
-  return writeTransaction(db, () => {
+  return writeInventory(db, now, () => {
     const event = readEvent(db, id);
     const clearMovieFields = input.kind === 'live' ? { runtimeMinutes: null, titleCode: null } : {};
     const values = eventValues({ ...publicEvent(event), ...clearMovieFields, ...input });
+    if (values.kind !== event.kind || values.date_time !== event.date_time ||
+        values.name !== event.name || values.venue !== event.venue) requireNoEventHolds(db, id);
     if (input.seatsAvailable !== undefined) validateCapacity(db, id, values.seats_available);
     if (event.kind !== values.kind) resetLayout(db, event);
     else if (input.seatsAvailable !== undefined) resizeLayout(db, event, values.seats_available);
@@ -156,16 +159,20 @@ function archiveEvent(db: DatabaseSync, id: string, timestamp: string) {
 
 function validateCapacity(db: DatabaseSync, id: string, available: number) {
   const confirmed = db.prepare(`
-    SELECT COALESCE(SUM(tickets), 0) AS count FROM bookings WHERE event_id = ? AND status = 'confirmed'
-  `).get(id) as { count: number };
+    SELECT COALESCE(SUM(tickets), 0) AS count FROM (
+      SELECT tickets FROM bookings WHERE event_id = ? AND status = 'confirmed'
+      UNION ALL
+      SELECT tickets FROM payment_holds WHERE event_id = ? AND status = 'held'
+    )
+  `).get(id, id) as { count: number };
   if (available + confirmed.count > MAX_SEATS) {
     invalid('Available seats plus outstanding reservations exceed the event inventory limit.');
   }
 }
 
-function addSeats(db: DatabaseSync, id: string, input: unknown) {
+function addSeats(db: DatabaseSync, id: string, input: unknown, now: () => Date) {
   const seats = seatCount(objectInput(input).seats, 'Seats to add');
-  return writeTransaction(db, () => {
+  return writeInventory(db, now, () => {
     const event = readEvent(db, id);
     const available = event.seats_available + seats;
     validateCapacity(db, id, available);
@@ -247,14 +254,17 @@ export function eventRoutes(db: DatabaseSync, now: () => Date) {
     response.json({ event: publicEvent(readEvent(db, request.params.id)) });
   });
   router.put('/:id', adminOnly, (request, response) => {
-    response.json({ event: updateEvent(db, request.params.id, request.body) });
+    response.json({ event: updateEvent(db, request.params.id, request.body, now) });
   });
   router.delete('/:id', adminOnly, (request, response) => {
-    archiveEvent(db, request.params.id, now().toISOString());
+    writeInventory(db, now, (_current, timestamp) => {
+      requireNoEventHolds(db, request.params.id);
+      archiveEvent(db, request.params.id, timestamp);
+    });
     response.status(204).end();
   });
   router.post('/:id/add-seats', adminOnly, (request, response) => {
-    response.json({ event: addSeats(db, request.params.id, request.body) });
+    response.json({ event: addSeats(db, request.params.id, request.body, now) });
   });
 
   return router;

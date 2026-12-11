@@ -1,5 +1,5 @@
 import express from 'express';
-import type { ErrorRequestHandler } from 'express';
+import type { ErrorRequestHandler, RequestHandler } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { authenticate, authRoutes } from './auth.ts';
 import { bookingRoutes, bookTickets } from './bookings.ts';
@@ -8,12 +8,17 @@ import { ApiError } from './errors.ts';
 import { eventRoutes } from './events.ts';
 import { oauthRoutes } from './oauth.ts';
 import type { OAuthProvider } from './oauth.ts';
+import { createSimulatedPaymentGateway } from './payment-gateway.ts';
+import type { PaymentGateway } from './payment-gateway.ts';
+import { createPaymentHold, paymentHoldRoutes } from './payment-holds.ts';
+import { refreshPaymentAvailability } from './payment-inventory.ts';
 
 export type AppOptions = {
   db: DatabaseSync;
   jwtSecret: string;
   now?: () => Date;
   oauthProviders?: readonly OAuthProvider[];
+  paymentGateway?: PaymentGateway;
 };
 
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
@@ -39,7 +44,9 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   response.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } });
 };
 
-export function createApp({ db, jwtSecret, now = () => new Date(), oauthProviders = [] }: AppOptions) {
+export function createApp({
+  db, jwtSecret, now = () => new Date(), oauthProviders = [], paymentGateway = createSimulatedPaymentGateway(),
+}: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (_request, response, next) => {
@@ -52,9 +59,15 @@ export function createApp({ db, jwtSecret, now = () => new Date(), oauthProvider
   const requireUser = authenticate(db, jwtSecret);
   const events = eventRoutes(db, now);
   events.post('/:id/checkout', quoteTickets(db, now));
-  events.post('/:id/book', bookTickets(db, now));
-  app.use('/api/events', requireUser, events);
-  app.use('/api/bookings', requireUser, bookingRoutes(db, now));
+  events.post('/:id/payment-holds', createPaymentHold(db, now, paymentGateway));
+  events.post('/:id/book', bookTickets(db, now, paymentGateway.provider));
+  const refreshOnRead: RequestHandler = (request, _response, next) => {
+    if (request.method === 'GET' || request.method === 'HEAD') refreshPaymentAvailability(db, now);
+    next();
+  };
+  app.use('/api/events', requireUser, refreshOnRead, events);
+  app.use('/api/bookings', requireUser, refreshOnRead, bookingRoutes(db, now));
+  app.use('/api/payment-holds', requireUser, paymentHoldRoutes(db, now, paymentGateway));
   app.use('/api', (_request, _response, next) => {
     next(new ApiError(404, 'NOT_FOUND', 'Route not found.'));
   });

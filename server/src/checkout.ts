@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RequestHandler } from 'express';
-import { writeTransaction } from './database.ts';
+import { writeInventory } from './payment-inventory.ts';
 import { ApiError, invalid } from './errors.ts';
 import { publicEvent, readEvent, requireFutureEvent } from './events.ts';
 import type { EventRow } from './events.ts';
@@ -36,10 +36,9 @@ export function quoteTickets(db: DatabaseSync, now: () => Date): RequestHandler<
   return (request, response) => {
     const input = objectInput(request.body);
     const tickets = seatCount(input.tickets, 'Tickets');
-    const quote = writeTransaction(db, () => {
+    const quote = writeInventory(db, now, (current, timestamp) => {
       const event = readEvent(db, request.params.id);
-      const current = now();
-      requireFutureEvent(event, current.toISOString());
+      requireFutureEvent(event, timestamp);
       const plan = planLayout(db, event, tickets, input);
       const id = randomUUID();
       const reviewDeadline = new Date(current.getTime() + REVIEW_TIME_MS).toISOString();

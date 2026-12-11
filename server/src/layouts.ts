@@ -3,7 +3,7 @@ import { ApiError, invalid } from './errors.ts';
 import type { EventRow } from './events.ts';
 import { liveSections, planSectionReservation, releaseSections, resizeSections, writeSections } from './live-layout.ts';
 import type { SectionId, SectionInventory } from './live-layout.ts';
-import { moviePage, planMovieSeats, releaseMovieSeats, reserveMovieSeats, resizeMovie } from './movie-layout.ts';
+import { holdMovieSeats, moviePage, planMovieSeats, releaseHeldMovieSeats, releaseMovieSeats, reserveMovieSeats, resizeMovie } from './movie-layout.ts';
 
 export type BookingSelection =
   | { kind: 'live'; sectionId: SectionId; sectionName: string }
@@ -53,18 +53,32 @@ export function planLayout(
   return { kind: 'movie' as const, priceCents: event.ticket_price_cents, ...movie };
 }
 
-export function reserveLayout(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, plan: ReturnType<typeof planLayout>) {
+export function reserveLayout(
+  db: DatabaseSync,
+  event: EventRow,
+  claim: { bookingId: string } | { holdId: string },
+  tickets: number,
+  plan: ReturnType<typeof planLayout>,
+) {
   if (plan.kind === 'live') {
     writeSections(db, event, plan.inventory);
     return JSON.stringify({ sections: plan.allocation, selection: plan.selection } satisfies SeatAllocation);
   }
-  reserveMovieSeats(db, event, bookingId, tickets, plan.slots);
+  if ('holdId' in claim) holdMovieSeats(db, event, claim.holdId, tickets, plan.slots);
+  else reserveMovieSeats(db, event, claim.bookingId, tickets, plan.slots);
   return plan.selection ? JSON.stringify({ selection: plan.selection } satisfies SeatAllocation) : null;
 }
 
-export function releaseLayout(db: DatabaseSync, event: EventRow, bookingId: string, tickets: number, allocation: string | null) {
+export function releaseLayout(
+  db: DatabaseSync,
+  event: EventRow,
+  claim: { bookingId: string } | { holdId: string },
+  tickets: number,
+  allocation: string | null,
+) {
   if (event.kind === 'movie') {
-    releaseMovieSeats(db, event, bookingId, tickets);
+    if ('holdId' in claim) releaseHeldMovieSeats(db, claim.holdId);
+    else releaseMovieSeats(db, event, claim.bookingId, tickets);
   } else {
     const sections = allocation ? (JSON.parse(allocation) as SeatAllocation).sections : undefined;
     releaseSections(db, event, tickets, sections);

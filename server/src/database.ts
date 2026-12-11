@@ -77,6 +77,35 @@ export function openDatabase(path: string) {
       CREATE INDEX IF NOT EXISTS unclaimed_quotes_by_expiration
         ON checkout_quotes (expires_at) WHERE booking_id IS NULL;
 
+      CREATE TABLE IF NOT EXISTS payment_holds (
+        id TEXT PRIMARY KEY,
+        quote_id TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL REFERENCES users (id),
+        event_id TEXT NOT NULL REFERENCES events (id),
+        tickets INTEGER NOT NULL CHECK (tickets BETWEEN 1 AND 1000000),
+        total_price_cents INTEGER NOT NULL CHECK (total_price_cents BETWEEN 0 AND 100000000000000),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor = total_price_cents * 85),
+        provider TEXT NOT NULL CHECK (provider IN ('free', 'simulator', 'razorpay')),
+        expires_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('held', 'confirmed', 'expired', 'cancelled', 'failed')),
+        seat_allocation TEXT CHECK (seat_allocation IS NULL OR json_valid(seat_allocation)),
+        method TEXT CHECK (method IS NULL OR method IN ('upi', 'card')),
+        order_id TEXT,
+        payment_reference TEXT,
+        booking_id TEXT UNIQUE REFERENCES bookings (id),
+        UNIQUE (provider, order_id),
+        UNIQUE (provider, payment_reference),
+        CHECK ((amount_minor = 0) = (provider = 'free')),
+        CHECK ((method IS NULL) = (order_id IS NULL)),
+        CHECK ((status = 'confirmed') = (booking_id IS NOT NULL)),
+        CHECK ((status = 'confirmed' AND provider != 'free') = (payment_reference IS NOT NULL))
+      ) STRICT;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS one_payment_hold_per_event
+        ON payment_holds (event_id, user_id) WHERE status = 'held';
+      CREATE INDEX IF NOT EXISTS active_payment_holds_by_expiration
+        ON payment_holds (expires_at) WHERE status = 'held';
+
       CREATE TABLE IF NOT EXISTS live_section_inventory (
         event_id TEXT PRIMARY KEY REFERENCES events (id),
         floor INTEGER NOT NULL CHECK (floor >= 0),
@@ -98,6 +127,20 @@ export function openDatabase(path: string) {
         PRIMARY KEY (event_id, first_slot),
         CHECK ((purpose = 'booked') = (booking_id IS NOT NULL))
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS movie_hold_blocks (
+        event_id TEXT NOT NULL REFERENCES movie_layouts (event_id) ON DELETE CASCADE,
+        first_slot INTEGER NOT NULL CHECK (first_slot BETWEEN 1 AND 1000000),
+        last_slot INTEGER NOT NULL CHECK (last_slot BETWEEN first_slot AND 1000000),
+        hold_id TEXT NOT NULL REFERENCES payment_holds (id) DEFERRABLE INITIALLY DEFERRED,
+        PRIMARY KEY (event_id, first_slot)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS movie_hold_blocks_by_hold ON movie_hold_blocks (hold_id);
+      CREATE VIEW IF NOT EXISTS movie_unavailable_blocks AS
+        SELECT event_id, first_slot, last_slot FROM movie_seat_blocks
+        UNION ALL
+        SELECT event_id, first_slot, last_slot FROM movie_hold_blocks;
 
       CREATE INDEX IF NOT EXISTS movie_blocks_by_purpose
         ON movie_seat_blocks (event_id, purpose, first_slot);

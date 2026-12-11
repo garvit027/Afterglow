@@ -5,6 +5,7 @@ export type View = CatalogView | 'bookings' | 'manage';
 export interface SignInIntent {
   view: View;
   eventCode?: string;
+  eventName?: string;
 }
 
 const intentKey = 'afterglow.oauthIntent';
@@ -42,6 +43,7 @@ export function takeSignInIntent(): SignInIntent {
       return {
         view: intent.view,
         eventCode: typeof intent.eventCode === 'string' ? intent.eventCode : undefined,
+        eventName: typeof intent.eventName === 'string' ? intent.eventName : undefined,
       };
     }
   } catch {

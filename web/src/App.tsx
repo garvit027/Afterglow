@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Asterisk, LayoutDashboard, LogOut, Ticket, UserRound, X } from 'lucide-react';
 import { AccessRequired, BookingsPage, ManagePage } from './AccountPages';
 import { api, ApiError, emptyFilters } from './api';
-import type { AuthProvider, Booking, BookingInput, EventInput, EventKind, Filters, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, EventInput, EventKind, Filters, Session, TicketEvent } from './api';
 import { Catalog, Hero } from './Catalog';
 import { catalogKinds, catalogModes, defaultKind, kindForView } from './catalogModes';
 import { AuthDialog, BookDialog, ConfirmationDialog, ConfirmDialog, EventEditor, SeatsDialog } from './Dialogs';
@@ -13,7 +13,7 @@ import { oauthCallback, oauthErrorMessage, readView, storeSignInIntent, takeSign
 import type { SignInIntent, View } from './oauth';
 
 type Modal =
-  | { type: 'auth'; mode: 'signin' | 'register'; eventCode?: string; initialError?: string }
+  | { type: 'auth'; mode: 'signin' | 'register'; eventCode?: string; eventName?: string; initialError?: string }
   | { type: 'book'; event: TicketEvent }
   | { type: 'confirmed' | 'cancel'; booking: Booking }
   | { type: 'edit'; event?: TicketEvent }
@@ -188,7 +188,9 @@ export function App() {
   function openBooking(event: TicketEvent) {
     setNow(Date.now());
     if (event.seatsAvailable <= 0 || Date.parse(event.dateTime) <= Date.now()) return;
-    setModal(session ? { type: 'book', event } : { type: 'auth', mode: 'signin', eventCode: event.eventCode });
+    setModal(session ? { type: 'book', event } : {
+      type: 'auth', mode: 'signin', eventCode: event.eventCode, eventName: event.name,
+    });
   }
 
   const authenticate = useCallback(async (next: Session, intent: SignInIntent) => {
@@ -223,7 +225,7 @@ export function App() {
     setFinishingOAuth(true);
 
     const fail = (error: string | null) => {
-      setModal({ type: 'auth', mode: 'signin', eventCode: intent.eventCode, initialError: oauthErrorMessage(error) });
+      setModal({ type: 'auth', mode: 'signin', eventCode: intent.eventCode, eventName: intent.eventName, initialError: oauthErrorMessage(error) });
     };
 
     if (oauthReturn.error !== null) {
@@ -237,8 +239,8 @@ export function App() {
       .finally(() => setFinishingOAuth(false));
   }, [authenticate, oauthReturn]);
 
-  function beginOAuth(provider: AuthProvider, eventCode?: string) {
-    storeSignInIntent({ view, eventCode });
+  function beginOAuth(provider: AuthProvider, eventCode?: string, eventName?: string) {
+    storeSignInIntent({ view, eventCode, eventName });
     window.location.assign(api.oauthUrl(provider.id));
   }
 
@@ -257,14 +259,14 @@ export function App() {
     }
   }
 
-  function book(event: TicketEvent, input: BookingInput) {
+  function book(event: TicketEvent, quoteId: string) {
     return run(async () => {
       try {
-        const { booking } = await api.book(token!, event.id, input);
+        const { booking } = await api.book(token!, event.id, quoteId);
         events.reload();
         setModal({ type: 'confirmed', booking });
       } catch (failure) {
-        if (failure instanceof ApiError && [400, 409].includes(failure.status)) {
+        if (failure instanceof ApiError && [400, 404, 409].includes(failure.status)) {
           const updated = await api.getEvent(token!, event.id).catch(() => undefined);
           if (updated) setModal({ type: 'book', event: updated.event });
           events.reload();
@@ -343,7 +345,7 @@ export function App() {
             {session ? (
               <>
                 <div className="account-name" title={session.user.name}><UserRound size={17} aria-hidden="true" /><span>{session.user.name}</span></div>
-                <button className="icon-button sign-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={17} aria-hidden="true" /></button>
+                <button key="account-sign-out" className="icon-button sign-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={17} aria-hidden="true" /></button>
               </>
             ) : (
               <>
@@ -424,8 +426,9 @@ export function App() {
         <AuthDialog
           initialMode={modal.mode}
           initialError={modal.initialError}
+          bookingName={modal.eventName}
           onAuthenticated={(next) => authenticate(next, { view, eventCode: modal.eventCode })}
-          onOAuth={(provider) => beginOAuth(provider, modal.eventCode)}
+          onOAuth={(provider) => beginOAuth(provider, modal.eventCode, modal.eventName)}
           onClose={closeModal}
         />
       )}
@@ -446,7 +449,7 @@ export function App() {
       {modal?.type === 'cancel' && (
         <ConfirmDialog
           title="Cancel booking?"
-          description={`This will release your ${remaining(modal.booking.tickets)} for ${modal.booking.event.name}.`}
+          description={`Cancelling releases your ${remaining(modal.booking.tickets)} for ${modal.booking.event.name}. Your reservation will stay in My Bookings as cancelled.`}
           label="Yes, cancel booking" onClose={closeModal} onConfirm={() => cancel(modal.booking)}
         />
       )}
@@ -454,9 +457,9 @@ export function App() {
       {modal?.type === 'seats' && <SeatsDialog event={modal.event} onSave={(seats) => addSeats(modal.event, seats)} onClose={closeModal} />}
       {modal?.type === 'delete' && (
         <ConfirmDialog
-          title="Delete event?"
-          description={`${modal.event.name} will be removed from the event lineup.`}
-          label="Delete event" onClose={closeModal} onConfirm={() => deleteEvent(modal.event)}
+          title="Remove event?"
+          description={`${modal.event.name} will be removed from discovery and stop accepting new bookings. Existing bookings stay in customers’ histories and can be cancelled before the event starts.`}
+          label="Remove event" onClose={closeModal} onConfirm={() => deleteEvent(modal.event)}
         />
       )}
     </>

@@ -11,8 +11,12 @@ test('uses a chosen live section for the quoted price and reservation', async ({
   await checkout.getByRole('button', { name: 'Increase quantity' }).click();
   await expect(checkout.getByLabel('Booking total')).toHaveText('$129.60');
 
+  await checkout.getByRole('button', { name: 'Review booking' }).click();
+  const review = page.getByRole('dialog', { name: 'Review booking' });
+  await expect(review.getByText('Front Row', { exact: true })).toBeVisible();
+  await expect(review.getByLabel('Booking total')).toHaveText('$129.60');
   const booked = page.waitForResponse((response) => response.url().endsWith('/book') && response.status() === 201);
-  await checkout.getByRole('button', { name: 'Confirm booking' }).click();
+  await review.getByRole('button', { name: 'Reserve tickets' }).click();
   const bookingResponse = await booked;
   const { booking } = await bookingResponse.json();
   expect(booking.selection).toEqual({ kind: 'live', sectionId: 'front', sectionName: 'Front Row' });
@@ -38,6 +42,9 @@ test('refreshes the phone seat map when another customer books the selected seat
   const checkout = page.getByRole('dialog', { name: 'Choose tickets' });
   const firstSeat = checkout.getByRole('button', { name: 'Seat A1', exact: true });
   await firstSeat.click();
+  await checkout.getByRole('button', { name: 'Review booking' }).click();
+  const review = page.getByRole('dialog', { name: 'Review booking' });
+  await expect(review.getByText('A1', { exact: true })).toBeVisible();
 
   const reservation = await request.post(`${eventPath}/book`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -45,14 +52,16 @@ test('refreshes the phone seat map when another customer books the selected seat
   });
   await expect(reservation).toBeOK();
 
-  await checkout.getByRole('button', { name: 'Confirm booking' }).click();
-  await expect(checkout.getByRole('alert')).toBeVisible();
+  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  await expect(checkout.getByRole('alert')).toContainText('Some selected seats are no longer available');
+  await expect(checkout.getByRole('heading', { name: 'Choose tickets' })).toBeFocused();
   await expect(firstSeat).toBeDisabled();
-  await expect(checkout.getByRole('button', { name: 'Confirm booking' })).toBeDisabled();
+  await expect(checkout.getByRole('button', { name: 'Review booking' })).toBeDisabled();
   const fitsPhone = await page.locator('html').evaluate((root) => root.scrollWidth === root.clientWidth);
   expect(fitsPhone).toBe(true);
 
   await checkout.getByRole('button', { name: 'Seat A2', exact: true }).click();
-  await checkout.getByRole('button', { name: 'Confirm booking' }).click();
+  await checkout.getByRole('button', { name: 'Review booking' }).click();
+  await review.getByRole('button', { name: 'Reserve tickets' }).click();
   await expect(page.getByRole('dialog', { name: 'Booking confirmed' }).getByText(/Seats: A2/)).toBeVisible();
 });

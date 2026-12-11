@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import type { FormEvent, ReactNode, Ref } from 'react';
 import {
   ArrowRight, CalendarDays, Check, Clock, Eye, EyeOff, MapPin, Minus, Plus, Ticket, X,
 } from 'lucide-react';
 import { api, ApiError } from './api';
-import type { AuthProvider, Booking, BookingInput, BookingLayout, EventInput, EventKind, LiveSection, MovieSeat, SectionId, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, BookingInput, BookingLayout, CheckoutQuote, EventInput, EventKind, LiveSection, MovieSeat, SectionId, Session, TicketEvent } from './api';
 import { LiveSectionMap, MovieSeatMap } from './BookingMaps';
+import { BookingReview } from './BookingReview';
+import './checkout.css';
 import { catalogKinds, catalogModes, defaultKind } from './catalogModes';
 import {
-  bookingReference, bookingSelectionText, bookingTotal, categoryLabel, downloadCalendar, eventDate, eventImage,
+  bookingReference, bookingSelectionText, bookingTotal, categoryLabel, downloadCalendar, downloadReservation, eventDate, eventImage,
   localInputDate, money, movieRuntime, remaining,
 } from './format';
 
@@ -21,18 +23,28 @@ interface ModalProps {
   busy?: boolean;
   wide?: boolean;
   className?: string;
+  headingRef?: Ref<HTMLHeadingElement>;
   onClose: () => void;
   children: ReactNode;
 }
 
-function Modal({ title, busy, wide, className, onClose, children }: ModalProps) {
+export function Modal({ title, busy, wide, className, headingRef, onClose, children }: ModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
   useEffect(() => {
     const element = dialog.current;
+    const opener = document.activeElement;
     element?.showModal();
-    return () => element?.close();
+    return () => {
+      element?.close();
+      // React can detach the dialog before the browser restores its opener.
+      queueMicrotask(() => {
+        if (opener instanceof HTMLElement && opener.isConnected && !document.querySelector('dialog[open]')) {
+          opener.focus({ preventScroll: true });
+        }
+      });
+    };
   }, []);
 
   return (
@@ -46,7 +58,7 @@ function Modal({ title, busy, wide, className, onClose, children }: ModalProps) 
       }}
     >
       <div className="dialog-heading">
-        <h2 id={titleId}>{title}</h2>
+        <h2 id={titleId} ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h2>
         <button className="icon-button close-button" aria-label="Close dialog" onClick={onClose} disabled={busy}>
           <X size={21} aria-hidden="true" />
         </button>
@@ -59,12 +71,13 @@ function Modal({ title, busy, wide, className, onClose, children }: ModalProps) 
 interface AuthDialogProps {
   initialMode: 'signin' | 'register';
   initialError?: string;
+  bookingName?: string;
   onAuthenticated: (session: Session) => Promise<void>;
   onOAuth: (provider: AuthProvider) => void;
   onClose: () => void;
 }
 
-export function AuthDialog({ initialMode, initialError, onAuthenticated, onOAuth, onClose }: AuthDialogProps) {
+export function AuthDialog({ initialMode, initialError, bookingName, onAuthenticated, onOAuth, onClose }: AuthDialogProps) {
   const [mode, setMode] = useState(initialMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError ?? '');
@@ -125,15 +138,25 @@ export function AuthDialog({ initialMode, initialError, onAuthenticated, onOAuth
     );
   }
 
+  function changeMode(next: 'signin' | 'register') {
+    setMode(next);
+    setError('');
+    setShowPassword(false);
+  }
+
   return (
     <Modal title={register ? 'Create your account' : 'Welcome to Afterglow'} onClose={onClose} busy={busy}>
-      <p className="dialog-intro">Sign in to book tickets and manage your plans.</p>
+      <p className="dialog-intro">
+        {bookingName
+          ? <>Sign in or create an account to continue booking <strong>{bookingName}</strong>.</>
+          : register ? 'Create an account to reserve tickets and keep them in one place.' : 'Sign in to book tickets and manage your plans.'}
+      </p>
       <div className="segmented" aria-label="Account access">
         <button
           type="button"
           disabled={busy}
           aria-pressed={!register}
-          onClick={() => { setMode('signin'); setError(''); }}
+          onClick={() => changeMode('signin')}
         >
           Sign in
         </button>
@@ -141,13 +164,13 @@ export function AuthDialog({ initialMode, initialError, onAuthenticated, onOAuth
           type="button"
           disabled={busy}
           aria-pressed={register}
-          onClick={() => { setMode('register'); setError(''); }}
+          onClick={() => changeMode('register')}
         >
           Create account
         </button>
       </div>
       <form className="form-stack" onSubmit={handleSubmit}>
-        {register && <label className="field">Name<input name="name" autoComplete="name" maxLength={80} required disabled={busy} /></label>}
+        {register && <label className="field">Name<input name="name" autoComplete="name" maxLength={100} required disabled={busy} /></label>}
         <label className="field">
           Email <input name="email" type="email" autoComplete="email" maxLength={254} required disabled={busy} />
         </label>
@@ -214,7 +237,7 @@ interface BookDialogProps {
   event: TicketEvent;
   now: number;
   token: string;
-  onConfirm: (event: TicketEvent, input: BookingInput) => Promise<void>;
+  onConfirm: (event: TicketEvent, quoteId: string) => Promise<void>;
   onLoadError: (failure: unknown) => string;
   onClose: () => void;
 }
@@ -236,6 +259,10 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
   const [availability, setAvailability] = useState<LayoutState>({ page: 1, loading: true, error: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [quote, setQuote] = useState<CheckoutQuote>();
+  const [retryReservation, setRetryReservation] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const reviewing = Boolean(quote);
   const currentRequest = useRef<AbortController>(null);
   const layout = availability.layout;
   const section = layout?.kind === 'live' ? layout.sections.find(({ id }) => id === sectionId) : undefined;
@@ -285,7 +312,8 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
       setAvailability({ layout: result, page: result.kind === 'movie' ? result.page : 1, loading: false, error: '' });
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setAvailability((current) => ({ ...current, loading: false, error: onLoadError(failure) }));
+        const message = onLoadError(failure);
+        setAvailability((current) => ({ ...current, loading: false, error: message }));
       }
     }
   }, [event.id, onLoadError, token]);
@@ -294,6 +322,12 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
     void loadLayout(1);
     return () => currentRequest.current?.abort();
   }, [loadLayout]);
+
+  useEffect(() => {
+    const title = heading.current;
+    title?.closest('dialog')?.scrollTo({ top: 0 });
+    title?.focus({ preventScroll: true });
+  }, [reviewing]);
 
   function selectSection(next: LiveSection) {
     setSectionId(next.id);
@@ -310,7 +344,11 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
     setError('');
   }
 
-  async function submit(e: FormEvent) {
+  function refreshAvailability() {
+    return loadLayout(availability.page, selectedSeats.map(({ page }) => page));
+  }
+
+  async function prepareReview(e: FormEvent) {
     e.preventDefault();
     if (!canBook || !layout) return;
     const input: BookingInput | undefined = layout.kind === 'movie'
@@ -321,101 +359,144 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
     setBusy(true);
     setError('');
     try {
-      await onConfirm(event, input);
+      const result = await api.createCheckout(token, event.id, input);
+      setQuote(result.quote);
+      setRetryReservation(false);
     } catch (failure) {
-      setError(errorText(failure));
-      if (failure instanceof ApiError && (failure.status === 409 || failure.status === 400)) {
-        await loadLayout(availability.page, selectedSeats.map(({ page }) => page));
+      setError(onLoadError(failure));
+      if (failure instanceof ApiError && [400, 404, 409].includes(failure.status)) await refreshAvailability();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reserve() {
+    if (busy || !quote) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onConfirm(event, quote.id);
+    } catch (failure) {
+      if (failure instanceof ApiError && [400, 404, 409].includes(failure.status)) {
+        setQuote(undefined);
+        setRetryReservation(false);
+        setError(errorText(failure));
+        await refreshAvailability();
+      } else {
+        const uncertain = !(failure instanceof ApiError) || failure.status === 0 ||
+          failure.status >= 500 || (failure.status >= 200 && failure.status < 300);
+        if (uncertain) setRetryReservation(true);
+        setError(uncertain ? 'We couldn’t verify the result. Retry to check the same reservation safely.' : errorText(failure));
       }
     } finally {
       setBusy(false);
     }
   }
 
+  const eventDetails = quote?.event ?? event;
   return (
-    <Modal title="Choose tickets" onClose={onClose} busy={busy} className="booking-dialog">
+    <Modal
+      title={quote ? 'Review booking' : 'Choose tickets'}
+      headingRef={heading}
+      onClose={onClose}
+      busy={busy}
+      className={quote ? 'booking-dialog booking-dialog-review' : 'booking-dialog'}
+    >
       <div className="dialog-event checkout-event">
-        <img src={eventImage(event)} alt="" />
+        <img src={eventImage(eventDetails)} alt="" />
         <div>
-          <strong>{event.name}</strong>
+          <strong>{eventDetails.name}</strong>
           <div className="checkout-meta">
-            <p><CalendarDays size={15} aria-hidden="true" /><time dateTime={event.dateTime}>{eventDate(event.dateTime)}</time></p>
-            <p><MapPin size={15} aria-hidden="true" /> {event.venue}</p>
-            {event.runtimeMinutes && <p><Clock size={15} aria-hidden="true" /> {movieRuntime(event.runtimeMinutes)}</p>}
+            <p><CalendarDays size={15} aria-hidden="true" /><time dateTime={eventDetails.dateTime}>{eventDate(eventDetails.dateTime)}</time></p>
+            <p><MapPin size={15} aria-hidden="true" /> {eventDetails.venue}</p>
+            {eventDetails.runtimeMinutes && <p><Clock size={15} aria-hidden="true" /> {movieRuntime(eventDetails.runtimeMinutes)}</p>}
           </div>
         </div>
       </div>
-      {event.description && <p className="dialog-intro book-description">{event.description}</p>}
-      <form className="form-stack checkout-form" onSubmit={submit}>
-        <div className="checkout-picker-content" aria-busy={availability.loading}>
-          {availability.error ? (
-            <div className="checkout-layout-error">
-              <p className="form-error" role="alert">{availability.error}</p>
-              <button
-                type="button" className="button button-outline"
-                onClick={() => void loadLayout(availability.page, selectedSeats.map(({ page }) => page))}
-              >
-                Retry seat layout
-              </button>
-            </div>
-          ) : layout?.kind === 'live' ? (
-            <LiveSectionMap sections={layout.sections} selected={sectionId} disabled={locked} onSelect={selectSection} />
-          ) : layout?.kind === 'movie' ? (
-            <MovieSeatMap
-              layout={layout}
-              selected={selectedSeats}
-              disabled={locked}
-              onSelect={selectSeat}
-              onPage={(page) => void loadLayout(page)}
-              onClear={() => { setSelectedSeats([]); setError(''); }}
-            />
-          ) : null}
-          {availability.loading && <p className="checkout-loading" role="status">Loading seating availability…</p>}
-        </div>
-        <div className="checkout-footer">
-          {layout?.kind === 'live' && (
-            <div className="quantity-row">
-              <div>
-                <strong>Tickets</strong>
-                <p>{started ? 'This event has started' : maximum ? `${remaining(maximum)} available in ${section?.name}` : 'Choose a section with available tickets'}</p>
-              </div>
-              <div className="stepper">
-                <button
-                  type="button" className="icon-button" aria-label="Decrease quantity"
-                  onClick={() => setQuantity(tickets - 1)} disabled={!canBook || tickets <= 1}
-                >
-                  <Minus size={17} aria-hidden="true" />
-                </button>
-                <input
-                  type="number" aria-label="Ticket quantity" min={1} max={Math.max(maximum, 1)} step={1}
-                  value={tickets} disabled={!canBook}
-                  onChange={(e) => {
-                    const value = e.currentTarget.valueAsNumber;
-                    if (Number.isSafeInteger(value)) setQuantity(Math.min(Math.max(value, 1), maximum));
-                  }}
+      {quote ? (
+        <BookingReview
+          quote={quote}
+          busy={busy}
+          retry={retryReservation}
+          error={error}
+          onEdit={() => { setQuote(undefined); setError(''); }}
+          onReserve={reserve}
+        />
+      ) : (
+        <>
+          {event.description && <p className="dialog-intro book-description">{event.description}</p>}
+          <form className="form-stack checkout-form" onSubmit={prepareReview}>
+            {error && error !== availability.error && <p className="form-error" role="alert">{error}</p>}
+            <div className="checkout-picker-content" aria-busy={availability.loading}>
+              {availability.error ? (
+                <div className="checkout-layout-error">
+                  <p className="form-error" role="alert">{availability.error}</p>
+                  <button
+                    type="button" className="button button-outline"
+                    onClick={() => void loadLayout(availability.page, selectedSeats.map(({ page }) => page))}
+                  >
+                    Retry seat layout
+                  </button>
+                </div>
+              ) : layout?.kind === 'live' ? (
+                <LiveSectionMap sections={layout.sections} selected={sectionId} disabled={locked} onSelect={selectSection} />
+              ) : layout?.kind === 'movie' ? (
+                <MovieSeatMap
+                  layout={layout}
+                  selected={selectedSeats}
+                  disabled={locked}
+                  onSelect={selectSeat}
+                  onPage={(page) => void loadLayout(page)}
+                  onClear={() => { setSelectedSeats([]); setError(''); }}
                 />
-                <button
-                  type="button" className="icon-button" aria-label="Increase quantity"
-                  onClick={() => setQuantity(tickets + 1)} disabled={!canBook || tickets >= maximum}
-                >
-                  <Plus size={17} aria-hidden="true" />
+              ) : null}
+              {availability.loading && <p className="checkout-loading" role="status">Loading seating availability…</p>}
+            </div>
+            <div className="checkout-footer">
+              {layout?.kind === 'live' && (
+                <div className="quantity-row">
+                  <div>
+                    <strong>Tickets</strong>
+                    <p>{started ? 'This event has started' : maximum ? `${remaining(maximum)} available in ${section?.name}` : 'Choose a section with available tickets'}</p>
+                  </div>
+                  <div className="stepper">
+                    <button
+                      type="button" className="icon-button" aria-label="Decrease quantity"
+                      onClick={() => setQuantity(tickets - 1)} disabled={!canBook || tickets <= 1}
+                    >
+                      <Minus size={17} aria-hidden="true" />
+                    </button>
+                    <input
+                      type="number" aria-label="Ticket quantity" min={1} max={Math.max(maximum, 1)} step={1}
+                      value={tickets} disabled={!canBook}
+                      onChange={(e) => {
+                        const value = e.currentTarget.valueAsNumber;
+                        if (Number.isSafeInteger(value)) setQuantity(Math.min(Math.max(value, 1), maximum));
+                      }}
+                    />
+                    <button
+                      type="button" className="icon-button" aria-label="Increase quantity"
+                      onClick={() => setQuantity(tickets + 1)} disabled={!canBook || tickets >= maximum}
+                    >
+                      <Plus size={17} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {started && layout?.kind === 'movie' && <p className="form-error" role="alert">This screening has started.</p>}
+              <div className="checkout-payment">
+                <div className="total-row">
+                  <div><strong>Total</strong><p>{tickets} × {money(ticketPrice)}</p></div>
+                  <output aria-label="Booking total">{money(bookingTotal(ticketPrice, tickets))}</output>
+                </div>
+                <button className="button button-lime" disabled={!canBook}>
+                  {busy ? 'Preparing review…' : 'Review booking'} <ArrowRight size={17} aria-hidden="true" />
                 </button>
               </div>
             </div>
-          )}
-          {started && layout?.kind === 'movie' && <p className="form-error" role="alert">This screening has started.</p>}
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="checkout-payment">
-            <div className="total-row">
-              <div><strong>Total</strong><p>{tickets} × {money(ticketPrice)}</p></div>
-              <output aria-label="Booking total">{money(bookingTotal(ticketPrice, tickets))}</output>
-            </div>
-            <button className="button button-lime" disabled={!canBook}>
-              {busy ? 'Confirming…' : 'Confirm booking'} <ArrowRight size={17} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </form>
+          </form>
+        </>
+      )}
     </Modal>
   );
 }
@@ -423,24 +504,30 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
 export function ConfirmationDialog({
   booking, onClose, onView,
 }: { booking: Booking; onClose: () => void; onView: () => void }) {
+  const cancelled = booking.status === 'cancelled';
+  const calendarAvailable = !cancelled && !booking.event.isDeleted && Date.parse(booking.event.dateTime) > Date.now();
   return (
-    <Modal title="Booking confirmed" onClose={onClose}>
-      <p className="dialog-intro">You’re on the list. Your tickets are saved in My Bookings.</p>
+    <Modal title={cancelled ? 'Booking cancelled' : 'Booking confirmed'} onClose={onClose}>
+      <p className="dialog-intro">
+        {cancelled ? 'This reservation was cancelled. Its record is in My Bookings.' : 'Your demo reservation is saved in My Bookings.'}
+      </p>
       <div className="ticket-pass">
         <div className="ticket-pass-top">
-          <span className="ticket-check"><Check size={20} aria-hidden="true" /></span>
-          <span>{remaining(booking.tickets)} reserved</span>
+          <span className="ticket-check">{cancelled ? <X size={20} aria-hidden="true" /> : <Check size={20} aria-hidden="true" />}</span>
+          <span>{remaining(booking.tickets)} {cancelled ? 'cancelled' : 'reserved'}</span>
         </div>
         <h3>{booking.event.name}</h3>
         <p>{eventDate(booking.event.dateTime)} · {booking.event.venue}</p>
         {booking.selection && <p className="ticket-selection">{bookingSelectionText(booking)}</p>}
-        <div className="ticket-pass-stub">
+        <div className="ticket-pass-stub booking-receipt-stub">
           <div><span>Booking reference</span><strong>{bookingReference(booking.id)}</strong></div>
+          <div><span>Reservation total</span><strong>{money(booking.totalPrice)}</strong></div>
           <Ticket size={23} aria-hidden="true" />
         </div>
       </div>
-      <div className="dialog-actions confirmation-actions">
-        <button className="button button-outline" onClick={() => downloadCalendar(booking)}>Add to calendar</button>
+      <div className="dialog-actions confirmation-actions reservation-actions">
+        <button className="button button-outline" onClick={() => downloadReservation(booking)}>Download reservation</button>
+        {calendarAvailable && <button className="button button-outline" onClick={() => downloadCalendar(booking)}>Add to calendar</button>}
         <button className="button button-lime" onClick={onView}>View my bookings <ArrowRight size={16} aria-hidden="true" /></button>
       </div>
     </Modal>
@@ -451,6 +538,22 @@ interface EventEditorProps {
   event?: TicketEvent;
   onSave: (event: EventInput) => Promise<void>;
   onClose: () => void;
+}
+
+const MAX_LISTING_SEATS = 1_000_000;
+const MAX_TICKET_PRICE = 1_000_000;
+
+function AdminListingSummary({ event }: { event: TicketEvent }) {
+  return (
+    <div className="admin-listing-summary">
+      <img src={eventImage(event)} alt="" />
+      <div>
+        <strong>{event.name}</strong>
+        <p>{event.eventCode} · {event.venue}</p>
+        <time dateTime={event.dateTime}>{eventDate(event.dateTime)}</time>
+      </div>
+    </div>
+  );
 }
 
 export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
@@ -488,7 +591,8 @@ export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
   }
 
   return (
-    <Modal title={event ? 'Edit event' : 'Create event'} onClose={onClose} busy={busy} wide>
+    <Modal title={event ? 'Edit event' : 'Create event'} onClose={onClose} busy={busy} wide className="admin-editor">
+      {event && <AdminListingSummary event={event} />}
       <form className="form-stack" onSubmit={submit}>
         <div className="editor-grid">
           <label className="field editor-listing-type">Listing type
@@ -505,15 +609,19 @@ export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
           <datalist id="event-category-options">
             {catalogModes[kind].categories.map(({ value }) => <option key={value} value={categoryLabel(value)} />)}
           </datalist>
-          <label className="field">{movie ? 'Showtime' : 'Event date and time'}
-            <input name="dateTime" type="datetime-local" required defaultValue={event && localInputDate(event.dateTime)} disabled={busy} />
-          </label>
+          <div className="field">
+            <label htmlFor="editor-start">{movie ? 'Showtime' : 'Event date and time'}</label>
+            <input id="editor-start" name="dateTime" type="datetime-local" required defaultValue={event && localInputDate(event.dateTime)} disabled={busy} aria-describedby="editor-start-help" />
+            <small id="editor-start-help">Enter the time in your local time zone.</small>
+          </div>
           <label className="field">Ticket price (USD)
-            <input name="ticketPrice" type="number" min="0" step="0.01" required defaultValue={event?.ticketPrice} disabled={busy} />
+            <input name="ticketPrice" type="number" min="0" max={MAX_TICKET_PRICE} step="0.01" required defaultValue={event?.ticketPrice} disabled={busy} />
           </label>
-          <label className="field">Seats available
-            <input name="seatsAvailable" type="number" min="0" step="1" required defaultValue={event?.seatsAvailable} disabled={busy} />
-          </label>
+          <div className="field">
+            <label htmlFor="editor-seats">Seats available</label>
+            <input id="editor-seats" name="seatsAvailable" type="number" min="0" max={MAX_LISTING_SEATS} step="1" required defaultValue={event?.seatsAvailable} disabled={busy} aria-describedby="editor-seats-help" />
+            <small id="editor-seats-help">{event ? 'Sets open inventory. Confirmed tickets stay reserved.' : 'Number of tickets available when the listing opens.'}</small>
+          </div>
           {movie && (
             <>
               <label className="field">Runtime (minutes)
@@ -527,7 +635,7 @@ export function EventEditor({ event, onSave, onClose }: EventEditorProps) {
             </>
           )}
           <label className="field editor-description">Description <small>Optional</small>
-            <textarea name="description" maxLength={2000} rows={3} defaultValue={event?.description} disabled={busy} />
+            <textarea name="description" maxLength={1500} rows={3} defaultValue={event?.description} disabled={busy} />
           </label>
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -542,14 +650,19 @@ export function SeatsDialog({
 }: { event: TicketEvent; onSave: (seats: number) => Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [additionalSeats, setAdditionalSeats] = useState('');
+  const quantity = Number(additionalSeats);
+  const maximum = MAX_LISTING_SEATS - event.seatsAvailable;
+  const validQuantity = Number.isInteger(quantity) && quantity > 0 && quantity <= maximum;
+  const invalidQuantity = Boolean(additionalSeats) && !validQuantity;
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
-    const form = new FormData(e.currentTarget);
+    if (!validQuantity || busy) return;
     setBusy(true);
     setError('');
     try {
-      await onSave(Number(form.get('seats')));
+      await onSave(quantity);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -558,12 +671,39 @@ export function SeatsDialog({
   }
 
   return (
-    <Modal title="Add seats" onClose={onClose} busy={busy}>
-      <p className="dialog-intro">{event.name} has {event.seatsAvailable} seats available.</p>
+    <Modal title="Add seats" onClose={onClose} busy={busy} className="admin-editor">
+      <AdminListingSummary event={event} />
       <form className="form-stack" onSubmit={submit}>
-        <label className="field">Seats to add<input name="seats" type="number" min="1" step="1" required disabled={busy} /></label>
+        <div className="field">
+          <label htmlFor="admin-seats-add">Seats to add</label>
+          <input
+            id="admin-seats-add" name="seats" type="number" min="1" max={maximum} step="1" inputMode="numeric"
+            value={additionalSeats} required disabled={busy || maximum === 0}
+            onChange={(event) => { setAdditionalSeats(event.currentTarget.value); setError(''); }}
+            aria-describedby="admin-seats-add-help" aria-invalid={invalidQuantity}
+          />
+          <small id="admin-seats-add-help" className={invalidQuantity ? 'admin-field-error' : undefined}>
+            {maximum === 0
+              ? 'This listing has reached the inventory limit.'
+              : invalidQuantity ? `Enter a whole number from 1 to ${maximum.toLocaleString('en-US')}.` : 'Enter a positive whole number.'}
+          </small>
+        </div>
+        <dl className="admin-availability">
+          <div>
+            <dt>Currently available</dt>
+            <dd>{event.seatsAvailable.toLocaleString('en-US')}</dd>
+          </div>
+          <div>
+            <dt>Projected availability</dt>
+            <dd>
+              <output htmlFor="admin-seats-add" aria-label="Projected seats available">
+                {validQuantity ? (event.seatsAvailable + quantity).toLocaleString('en-US') : '—'}
+              </output>
+            </dd>
+          </div>
+        </dl>
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="button button-lime w-full" disabled={busy}>{busy ? 'Adding seats…' : 'Add seats'}</button>
+        <button className="button button-lime w-full" disabled={busy || !validQuantity}>{busy ? 'Adding seats…' : 'Add seats'}</button>
       </form>
     </Modal>
   );

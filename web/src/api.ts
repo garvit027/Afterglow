@@ -84,6 +84,17 @@ export interface Booking {
   selection?: BookingSelection;
 }
 
+export interface CheckoutQuote {
+  id: string;
+  eventId: string;
+  tickets: number;
+  unitPrice: number;
+  totalPrice: number;
+  expiresAt: string;
+  selection?: BookingSelection;
+  event: TicketEvent;
+}
+
 export interface Filters {
   q: string;
   venue: string;
@@ -196,9 +207,13 @@ export const api = {
     request<{ event: TicketEvent }>(`/events/${encodeURIComponent(id)}`, { token }),
   getBookingLayout: (token: string, id: string, page: number, signal?: AbortSignal) =>
     request<{ layout: BookingLayout }>(`/events/${encodeURIComponent(id)}/layout?page=${page}`, { token, signal }),
-  book: (token: string, id: string, input: BookingInput) =>
-    request<{ booking: Booking; event: TicketEvent }>(`/events/${encodeURIComponent(id)}/book`, {
+  createCheckout: (token: string, id: string, input: BookingInput) =>
+    request<{ quote: CheckoutQuote }>(`/events/${encodeURIComponent(id)}/checkout`, {
       method: 'POST', token, body: input,
+    }),
+  book: (token: string, id: string, quoteId: string) =>
+    request<{ booking: Booking; event: TicketEvent }>(`/events/${encodeURIComponent(id)}/book`, {
+      method: 'POST', token, body: { quoteId },
     }),
   getBookings: (token: string, signal?: AbortSignal) =>
     request<{ bookings: Booking[] }>('/bookings/me', { token, signal }),

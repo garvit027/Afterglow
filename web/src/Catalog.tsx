@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
-  ArrowDown, ArrowRight, ArrowUpRight, CalendarDays, Clock, MapPin, Search, SlidersHorizontal, Ticket,
+  ArrowDown, ArrowRight, ArrowUpRight, CalendarDays, Clock, MapPin, Search, SlidersHorizontal, Ticket, X,
 } from 'lucide-react';
 import { emptyFilters } from './api';
 import type { EventKind, Filters, TicketEvent } from './api';
 import { catalogModes, quickCategories } from './catalogModes';
-import { categoryLabel, eventDate, eventImage, money, movieRuntime } from './format';
+import { Modal } from './Dialogs';
+import { categoryLabel, eventDate, eventImage, money, movieRuntime, remaining } from './format';
+import './discovery.css';
 
 interface HeroProps {
   kind: EventKind;
@@ -49,6 +51,28 @@ function filterCount(filters: Filters, categories: ReturnType<typeof quickCatego
     .filter(Boolean).length;
 }
 
+type CatalogOrder = 'soonest' | 'price' | 'name';
+
+function orderEvents(events: TicketEvent[], order: CatalogOrder) {
+  const startsFirst = (a: TicketEvent, b: TicketEvent) => Date.parse(a.dateTime) - Date.parse(b.dateTime);
+  return [...events].sort((a, b) => {
+    if (order === 'price') return a.ticketPrice - b.ticketPrice || startsFirst(a, b);
+    if (order === 'name') return a.name.localeCompare(b.name) || startsFirst(a, b);
+    return startsFirst(a, b);
+  });
+}
+
+function activeFilterLabels(filters: Filters, kind: EventKind): [keyof Filters, string][] {
+  const labels: Record<keyof Filters, string> = {
+    q: 'Search', venue: kind === 'movie' ? 'Cinema' : 'Venue', category: 'Category',
+    from: 'From', to: 'Through', minPrice: 'At least', maxPrice: 'Up to',
+  };
+  return (Object.keys(labels) as (keyof Filters)[]).filter((key) => filters[key].trim()).map((key) => {
+    const value = key === 'minPrice' || key === 'maxPrice' ? money(Number(filters[key])) : filters[key].trim();
+    return [key, `${labels[key]} ${value}`];
+  });
+}
+
 interface SearchToolsProps {
   kind: EventKind;
   filters: Filters;
@@ -61,6 +85,7 @@ function SearchTools({ kind, filters, onChange }: SearchToolsProps) {
   const [showFilters, setShowFilters] = useState(false);
   const [draft, setDraft] = useState(filters);
   const [validation, setValidation] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   function setField(field: keyof Filters, value: string) {
     setDraft((current) => ({ ...current, [field]: value }));
@@ -88,7 +113,13 @@ function SearchTools({ kind, filters, onChange }: SearchToolsProps) {
   }
 
   const activeCount = filterCount(filters, categories);
-  const hasCriteria = Object.values(filters).some((value) => value.trim());
+  const active = activeFilterLabels(filters, kind);
+
+  function removeFilter(field: keyof Filters) {
+    setField(field, '');
+    onChange({ ...filters, [field]: '' });
+    searchInput.current?.focus({ preventScroll: true });
+  }
 
   return (
     <div className="search-tools">
@@ -99,6 +130,7 @@ function SearchTools({ kind, filters, onChange }: SearchToolsProps) {
             <label className="sr-only" htmlFor="event-search">{mode.searchLabel}</label>
             <input
               id="event-search"
+              ref={searchInput}
               type="search"
               value={draft.q}
               onChange={(event) => setField('q', event.target.value)}
@@ -162,8 +194,19 @@ function SearchTools({ kind, filters, onChange }: SearchToolsProps) {
             </button>
           ))}
         </div>
-        {hasCriteria && <button className="text-button category-clear" onClick={clear}>Clear search</button>}
+        {active.length > 0 && <button className="text-button category-clear" onClick={clear}>Clear search</button>}
       </div>
+      {active.length > 0 && (
+        <ul className="applied-filters" aria-label="Applied filters">
+          {active.map(([field, label]) => (
+            <li key={field}>
+              <button type="button" aria-label={`Remove filter ${label}`} onClick={() => removeFilter(field)}>
+                {label} <X size={14} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -171,11 +214,12 @@ function SearchTools({ kind, filters, onChange }: SearchToolsProps) {
 interface CardProps {
   event: TicketEvent;
   onBook: (event: TicketEvent) => void;
+  onDetails: (event: TicketEvent) => void;
   now: number;
   preview: boolean;
 }
 
-function EventCard({ event, onBook, now, preview }: CardProps) {
+function EventCard({ event, onBook, onDetails, now, preview }: CardProps) {
   const hasStarted = Date.parse(event.dateTime) <= now;
   const unavailable = event.seatsAvailable <= 0 || hasStarted;
   return (
@@ -194,8 +238,11 @@ function EventCard({ event, onBook, now, preview }: CardProps) {
         <p className="event-date"><CalendarDays size={15} aria-hidden="true" /> {eventDate(event.dateTime)}</p>
         <h3>{event.name}</h3>
         <p className="event-venue"><MapPin size={16} aria-hidden="true" /> {event.venue}</p>
+        <button className="text-button listing-details-link" aria-label={`Event details: ${event.name}`} onClick={() => onDetails(event)}>
+          Event details <ArrowUpRight size={13} aria-hidden="true" />
+        </button>
         <div className="event-card-bottom">
-          <div><strong>{money(event.ticketPrice)}</strong><span> / ticket</span></div>
+          <div><span>From </span><strong>{money(event.ticketPrice)}</strong></div>
           <button
             className="button button-card"
             onClick={() => onBook(event)}
@@ -211,21 +258,45 @@ function EventCard({ event, onBook, now, preview }: CardProps) {
   );
 }
 
+function EventDetails({ event, now, preview, onClose, onBook }: Omit<CardProps, 'onDetails'> & { onClose: () => void }) {
+  const started = Date.parse(event.dateTime) <= now;
+  return (
+    <Modal title={event.name} onClose={onClose} wide className="listing-details">
+      <img className="listing-detail-image" src={eventImage(event)} alt="" />
+      <dl className="listing-detail-facts">
+        <div><dt><CalendarDays size={17} aria-hidden="true" /> When</dt><dd><time dateTime={event.dateTime}>{eventDate(event.dateTime)}</time></dd></div>
+        <div><dt><MapPin size={17} aria-hidden="true" /> Where</dt><dd>{event.venue}</dd></div>
+        <div><dt><Ticket size={17} aria-hidden="true" /> Tickets</dt><dd>From {money(event.ticketPrice)} per ticket</dd></div>
+      </dl>
+      {event.description && <p className="listing-detail-description">{event.description}</p>}
+      <div className="listing-detail-action">
+        <div>
+          <strong>{started ? 'Event started' : !event.seatsAvailable ? 'Sold out' : 'Section admission'}</strong>
+          {!started && event.seatsAvailable > 0 && <p>{preview ? 'Sign in to see current availability and choose a section.' : `${remaining(event.seatsAvailable)} available across venue sections.`}</p>}
+        </div>
+        <button className="button button-lime" disabled={started || !event.seatsAvailable} onClick={() => onBook(event)}>
+          Choose tickets <ArrowRight size={17} aria-hidden="true" />
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 function groupScreenings(events: TicketEvent[]) {
   const groups = new Map<string, TicketEvent[]>();
-  const ordered = [...events].sort((left, right) => Date.parse(left.dateTime) - Date.parse(right.dateTime));
-  for (const event of ordered) {
+  for (const event of events) {
     const key = event.titleCode ? `title:${event.titleCode}` : `screening:${event.id}`;
     const group = groups.get(key);
     if (group) group.push(event);
     else groups.set(key, [event]);
   }
+  for (const group of groups.values()) group.sort((left, right) => Date.parse(left.dateTime) - Date.parse(right.dateTime));
   return [...groups];
 }
 
 function MovieCard({
   screenings, now, preview, onBook,
-}: Omit<CardProps, 'event'> & { screenings: TicketEvent[] }) {
+}: Omit<CardProps, 'event' | 'onDetails'> & { screenings: TicketEvent[] }) {
   const [selectedId, setSelectedId] = useState<string>();
   const available = (show: TicketEvent) => show.seatsAvailable > 0 && Date.parse(show.dateTime) > now;
   const selected = screenings.find((show) => show.id === selectedId)
@@ -262,7 +333,7 @@ function MovieCard({
                 >
                   <span className="showtime-time">
                     <time dateTime={show.dateTime}>{eventDate(show.dateTime)}</time>
-                    {status && <small>{status}</small>}
+                    {status ? <small>{status}</small> : show.id !== selected.id && <span className="showtime-price">{money(show.ticketPrice)}</span>}
                   </span>
                   <span className="showtime-venue">{show.venue}</span>
                 </button>
@@ -309,7 +380,11 @@ export function Catalog({
   kind, events, filters, now, preview, loading, error, searchReset, onSearch, onRetry, onBook, onSignIn,
 }: CatalogProps) {
   const mode = catalogModes[kind];
-  const groups = kind === 'movie' ? groupScreenings(events) : [];
+  const [order, setOrder] = useState<CatalogOrder>('soonest');
+  const [detailsId, setDetailsId] = useState<string>();
+  const ordered = orderEvents(events, order);
+  const groups = kind === 'movie' ? groupScreenings(ordered) : [];
+  const detailEvent = events.find((event) => event.id === detailsId);
   const resultCount = `${events.length} ${preview ? 'sample ' : ''}${mode.result}${events.length === 1 ? '' : 's'}`;
   const results = kind === 'movie' && groups.length > 0
     ? `${groups.length} ${groups.length === 1 ? 'movie' : 'movies'} · ${resultCount}`
@@ -328,8 +403,20 @@ export function Catalog({
         )}
       </div>
       <SearchTools kind={kind} filters={filters} onChange={onSearch} key={searchReset} />
-      <div className="results-label" role="status">
-        {loading ? `Finding ${mode.result}s…` : error ? '' : results}
+      <div className="catalog-result-bar">
+        <div className="results-label" role="status">
+          {loading ? `Finding ${mode.result}s…` : error ? '' : results}
+        </div>
+        {!error && events.length > 1 && (
+          <label className="catalog-order">
+            Sort by
+            <select value={order} onChange={(event) => setOrder(event.target.value as CatalogOrder)}>
+              <option value="soonest">Soonest</option>
+              <option value="price">Lowest price</option>
+              <option value="name">Name</option>
+            </select>
+          </label>
+        )}
       </div>
       <div aria-busy={loading}>
         {error ? (
@@ -354,10 +441,18 @@ export function Catalog({
           <div className="event-grid">
             {kind === 'movie'
               ? groups.map(([id, screenings]) => <MovieCard key={id} screenings={screenings} onBook={onBook} now={now} preview={preview} />)
-              : events.map((event) => <EventCard key={event.id} event={event} onBook={onBook} now={now} preview={preview} />)}
+              : ordered.map((event) => (
+                <EventCard key={event.id} event={event} onBook={onBook} onDetails={(item) => setDetailsId(item.id)} now={now} preview={preview} />
+              ))}
           </div>
         )}
       </div>
+      {detailEvent && (
+        <EventDetails
+          event={detailEvent} now={now} preview={preview} onClose={() => setDetailsId(undefined)}
+          onBook={(event) => { setDetailsId(undefined); onBook(event); }}
+        />
+      )}
     </section>
   );
 }

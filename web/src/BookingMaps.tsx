@@ -1,3 +1,5 @@
+import { useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import { ArrowLeft, ArrowRight, MapPin, Sparkles } from 'lucide-react';
 import type { BookingLayout, LiveSection, MovieSeat, SectionId } from './api';
 import { money } from './format';
@@ -6,6 +8,9 @@ type MovieLayout = Extract<BookingLayout, { kind: 'movie' }>;
 
 const mapOrder: SectionId[] = ['front', 'floor', 'balcony'];
 const seatsPerRow = 10;
+const seatDirections = {
+  ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0],
+} as const;
 
 interface LiveSectionMapProps {
   sections: LiveSection[];
@@ -79,10 +84,32 @@ interface MovieSeatMapProps {
 }
 
 export function MovieSeatMap({ layout, selected, disabled, onSelect, onPage, onClear }: MovieSeatMapProps) {
+  const [focusedId, setFocusedId] = useState<string>();
+  const seatElements = useRef(new Map<string, HTMLButtonElement>());
   const selectedIds = new Set(selected.map(({ id }) => id));
   const seatsHere = layout.rows.flatMap(({ seats }) => seats);
   const candidates = seatsHere.filter((seat) => seat.available && !selectedIds.has(seat.id));
   const suggestion = candidates.find((seat) => seat.recommended) ?? candidates[0];
+  const tabSeat = seatsHere.find((seat) => seat.available && seat.id === focusedId)
+    ?? seatsHere.find((seat) => seat.available);
+
+  function moveFocus(event: KeyboardEvent<HTMLButtonElement>, row: number, number: number) {
+    const direction = seatDirections[event.key as keyof typeof seatDirections];
+    if (!direction) return;
+    event.preventDefault();
+    const [rowOffset, seatOffset] = direction;
+    let nextRow = row + rowOffset;
+    let nextNumber = number + seatOffset;
+    while (nextRow >= 0 && nextRow < layout.rows.length && nextNumber >= 1 && nextNumber <= seatsPerRow) {
+      const next = layout.rows[nextRow].seats.find((seat) => seat.number === nextNumber && seat.available);
+      if (next) {
+        seatElements.current.get(next.id)?.focus();
+        return;
+      }
+      nextRow += rowOffset;
+      nextNumber += seatOffset;
+    }
+  }
 
   return (
     <section className="booking-picker" aria-labelledby="choose-seat-title">
@@ -103,8 +130,9 @@ export function MovieSeatMap({ layout, selected, disabled, onSelect, onPage, onC
       <div className="movie-layout">
         <div className="seat-screen">Screen</div>
         {layout.rows.length > 0 ? (
-          <div className="movie-board" role="group" aria-label="Screening seat map">
-            {layout.rows.map((row) => (
+          <div className="movie-board" role="group" aria-label="Screening seat map" aria-describedby="seat-keyboard-help">
+            <p className="sr-only" id="seat-keyboard-help">Use the arrow keys to move between seats. Press Space or Enter to select.</p>
+            {layout.rows.map((row, rowIndex) => (
               <div className="movie-seat-row" key={row.label} role="group" aria-label={`Row ${row.label}`}>
                 <span className="seat-row-label" aria-hidden="true">{row.label}</span>
                 {Array.from({ length: seatsPerRow }, (_, index) => {
@@ -121,6 +149,13 @@ export function MovieSeatMap({ layout, selected, disabled, onSelect, onPage, onC
                       aria-description={state}
                       aria-pressed={pressed}
                       disabled={disabled || !seat.available}
+                      tabIndex={tabSeat?.id === seat.id ? 0 : -1}
+                      ref={(node) => {
+                        if (node) seatElements.current.set(seat.id, node);
+                        else seatElements.current.delete(seat.id);
+                      }}
+                      onFocus={() => setFocusedId(seat.id)}
+                      onKeyDown={(event) => moveFocus(event, rowIndex, seat.number)}
                       onClick={() => onSelect(seat)}
                     >
                       <span>{seat.number}</span>

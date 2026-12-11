@@ -19,11 +19,33 @@ test('creates, opens more seats, edits, and removes an event as admin', async ({
 
   const row = page.getByRole('listitem').filter({ hasText: 'Twilight Quartet' });
   await expect(row).toBeVisible();
+  const inventory = page.getByRole('region', { name: 'Event inventory' });
+  const listingSearch = inventory.getByRole('searchbox', { name: 'Search listings' });
+  await listingSearch.fill('studio seven');
+  await expect(inventory.getByRole('status')).toContainText('1 of ');
+  await expect(row.getByText('Live event', { exact: true })).toBeVisible();
+  await expect(row.getByText('On sale', { exact: true })).toBeVisible();
+  await inventory.getByRole('combobox', { name: 'Status', exact: true }).selectOption('sold-out');
+  await expect(inventory.getByRole('heading', { name: 'No matching listings' })).toBeVisible();
+  await inventory.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(listingSearch).toBeEmpty();
+  await inventory.getByRole('combobox', { name: 'Listing type', exact: true }).selectOption('movie');
+  await expect(row).toHaveCount(0);
+  await inventory.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(row).toBeVisible();
+
   await row.getByRole('button', { name: /add seats/i }).click();
 
   const seats = page.getByRole('dialog', { name: 'Add seats' });
+  const addSeats = seats.getByRole('button', { name: 'Add seats' });
+  await expect(addSeats).toBeDisabled();
+  await seats.getByLabel('Seats to add').fill('1.5');
+  await expect(addSeats).toBeDisabled();
+  await seats.getByLabel('Seats to add').fill('1000000');
+  await expect(addSeats).toBeDisabled();
   await seats.getByLabel('Seats to add').fill('7');
-  await seats.getByRole('button', { name: 'Add seats' }).click();
+  await expect(seats.getByLabel('Projected seats available')).toHaveText('23');
+  await addSeats.click();
   await expect(row.getByText('23', { exact: true })).toBeVisible();
 
   await row.getByRole('button', { name: /edit/i }).click();

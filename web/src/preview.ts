@@ -23,7 +23,7 @@ export function filterPreview(kind: EventKind, filters: Filters) {
 
   return previewEvents.filter((event) =>
     event.kind === kind &&
-    (!filters.q || [event.name, event.venue, event.category].some((value) => contains(value, filters.q))) &&
+    (!filters.q || [event.name, event.venue, event.category, event.eventCode].some((value) => contains(value, filters.q))) &&
     (!filters.venue || contains(event.venue, filters.venue)) &&
     (!filters.category || event.category.toLowerCase() === filters.category.trim().toLowerCase()) &&
     (!from || event.dateTime >= from) &&

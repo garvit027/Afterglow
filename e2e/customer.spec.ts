@@ -38,7 +38,11 @@ test('books two tickets, downloads a calendar event, and cancels after reload', 
   await expect(checkout.getByText('Neon Nights', { exact: true })).toBeVisible();
   await checkout.getByRole('button', { name: 'Increase quantity' }).click();
   await expect(checkout.getByLabel('Booking total')).toHaveText('$96');
-  await checkout.getByRole('button', { name: 'Confirm booking' }).click();
+  await checkout.getByRole('button', { name: 'Review booking' }).click();
+  const review = page.getByRole('dialog', { name: 'Review booking' });
+  await expect(review.getByText('Demo reservation', { exact: true })).toBeVisible();
+  await expect(review.getByLabel('Booking total')).toHaveText('$96');
+  await review.getByRole('button', { name: 'Reserve tickets' }).click();
   await expect(page.getByRole('heading', { name: 'Booking confirmed' })).toBeVisible();
 
   const downloadPromise = page.waitForEvent('download');
@@ -47,11 +51,12 @@ test('books two tickets, downloads a calendar event, and cancels after reload', 
 
   await page.getByRole('button', { name: 'View my bookings' }).click();
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'Neon Nights' })).toBeVisible();
-  await page.getByRole('button', { name: 'Cancel booking', exact: true }).click();
+  const booking = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Neon Nights', exact: true }) });
+  await expect(booking).toBeVisible();
+  await booking.getByRole('button', { name: 'Cancel booking', exact: true }).click();
   await page.getByRole('button', { name: 'Yes, cancel booking' }).click();
-  await expect(page.getByText('cancelled', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Cancel booking', exact: true })).toHaveCount(0);
+  await expect(booking.getByText('cancelled', { exact: true })).toBeVisible();
+  await expect(booking.getByRole('button', { name: 'Cancel booking', exact: true })).toHaveCount(0);
 });
 
 test('renders a usable phone layout and disables unavailable tickets', async ({ page }) => {

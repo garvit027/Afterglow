@@ -22,11 +22,18 @@ test('books a selected movie showtime and keeps live events in their own catalog
 
   const checkout = page.getByRole('dialog');
   await expect(checkout.getByText(title, { exact: true })).toBeVisible();
-  await expect(checkout.getByRole('button', { name: 'Confirm booking' })).toBeDisabled();
-  await checkout.getByRole('button', { name: 'Seat A1', exact: true }).click();
-  await checkout.getByRole('button', { name: 'Seat A2', exact: true }).click();
+  await expect(checkout.getByRole('button', { name: 'Review booking' })).toBeDisabled();
+  const firstSeat = checkout.getByRole('button', { name: 'Seat A1', exact: true });
+  const secondSeat = checkout.getByRole('button', { name: 'Seat A2', exact: true });
+  await firstSeat.click();
+  await firstSeat.press('ArrowRight');
+  await expect(secondSeat).toBeFocused();
+  await page.keyboard.press('Space');
+  await checkout.getByRole('button', { name: 'Review booking' }).click();
+  const review = page.getByRole('dialog', { name: 'Review booking' });
+  await expect(review.getByText('A1, A2', { exact: true })).toBeVisible();
   const booked = page.waitForResponse((response) => response.url().endsWith('/book') && response.status() === 201);
-  await checkout.getByRole('button', { name: 'Confirm booking' }).click();
+  await review.getByRole('button', { name: 'Reserve tickets' }).click();
   const bookingResponse = await booked;
   const result = await bookingResponse.json();
   expect(result.booking.event.eventCode).toBe('LAST-LIGHTHOUSE-02');
@@ -80,9 +87,9 @@ test('offers enabled Google sign-in and resumes checkout after the redirect', as
 
   const checkout = page.getByRole('dialog');
   await expect(checkout.getByText('Orbit of Silence', { exact: true })).toBeVisible();
-  await expect(checkout.getByRole('button', { name: 'Confirm booking' })).toBeDisabled();
+  await expect(checkout.getByRole('button', { name: 'Review booking' })).toBeDisabled();
   await checkout.getByRole('button', { name: 'Seat A1', exact: true }).click();
-  await expect(checkout.getByRole('button', { name: 'Confirm booking' })).toBeEnabled();
+  await expect(checkout.getByRole('button', { name: 'Review booking' })).toBeEnabled();
   await expect(page).toHaveURL(/#movies$/);
 });
 

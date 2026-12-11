@@ -1,0 +1,69 @@
+.booking-dialog.booking-dialog-review {
+  width: min(100% - 24px, 560px);
+  padding-bottom: var(--checkout-padding);
+}
+.booking-dialog .dialog-heading h2:focus { outline: none; }
+.booking-review { display: grid; gap: 11px; }
+.review-details {
+  overflow: hidden;
+  border: 1px solid #e5d9e8;
+  border-radius: 12px;
+  background: #fff;
+}
+.review-details-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e9deec;
+  background: var(--violet-soft);
+  font-size: 13px;
+  font-weight: 700;
+}
+.review-details-heading > span { display: inline-flex; align-items: center; gap: 6px; }
+.review-details-heading svg { color: var(--violet); flex: none; }
+.review-details-heading .review-timer { color: #5e496d; font-size: 11px; font-weight: 660; }
+.review-lines { display: grid; gap: 8px; padding: 11px 12px; }
+.review-lines > div, .review-total {
+  display: grid;
+  grid-template-columns: minmax(0, .85fr) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 7px;
+}
+.review-lines dt { color: var(--muted); font-size: 13px; }
+.review-lines dd { margin: 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; text-align: right; }
+.review-total { padding: 10px 12px; border-top: 1px solid #eee6f0; background: #fbf8fc; }
+.review-total strong { align-self: center; font-size: 14px; }
+.review-total output { font-family: var(--font-display); font-size: 29px; font-weight: 700; letter-spacing: -.055em; line-height: 1; text-align: right; }
+.review-demo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #e3e9b9;
+  border-radius: 9px;
+  background: #f7faeb;
+  color: #3f4b23;
+  font-size: 12px;
+}
+.review-demo svg { flex: none; margin-top: 1px; }
+.review-demo strong { font-size: 13px; }
+.review-demo p { margin-top: 3px; line-height: 1.45; }
+.booking-review-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.booking-receipt-stub > div { min-width: 0; }
+.booking-receipt-stub > div:nth-child(2) { text-align: right; }
+.booking-receipt-stub > div:nth-child(2) strong { font-size: 14px; }
+
+.reservation-actions .button-lime { flex-basis: 100%; }
+.reservation-actions > .button { white-space: normal; text-align: center; }
+
+@media (max-width: 440px) {
+  .booking-review-actions > .button { flex: 1; min-width: 0; padding-inline: 8px; }
+}
+
+@media (max-width: 310px) {
+  .booking-review-actions { flex-direction: column; }
+  .booking-receipt-stub > svg { display: none; }
+}

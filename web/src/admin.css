@@ -1,0 +1,336 @@
+.admin-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 20px;
+}
+
+.admin-summary > div {
+  min-width: 0;
+  padding: 14px 17px 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fff;
+}
+
+.admin-summary > div:first-child {
+  border-color: #ded1e6;
+  background: #f4eef7;
+}
+
+.admin-summary dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.admin-summary dt svg {
+  flex: none;
+  color: var(--violet);
+}
+
+.admin-summary dd {
+  margin-top: 5px;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 4vw, 37px);
+  font-weight: 730;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: -.045em;
+  overflow-wrap: anywhere;
+}
+
+.admin-filters {
+  display: grid;
+  grid-template-columns: minmax(145px, 2fr) repeat(2, minmax(126px, 1fr)) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 13px 17px;
+  border-bottom: 1px solid var(--line);
+  background: #fcf9fd;
+}
+
+.admin-filters .field {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.admin-search {
+  position: relative;
+  display: block;
+}
+
+.admin-search svg {
+  position: absolute;
+  top: 50%;
+  left: 11px;
+  color: var(--violet);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.admin-filters .admin-search input {
+  width: 100%;
+  padding-left: 35px;
+}
+
+.admin-clear-filters {
+  min-height: 43px;
+  padding: 5px 2px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.admin-clear-filters:disabled {
+  opacity: .55;
+}
+
+.admin-workspace .admin-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) minmax(104px, max-content) auto;
+  gap: 12px;
+  padding: 13px 17px;
+}
+
+.admin-workspace .admin-row img {
+  width: 56px;
+  height: 52px;
+}
+
+.admin-listing-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  margin-bottom: 4px;
+}
+
+.admin-listing-labels .admin-kind,
+.admin-listing-labels .admin-status {
+  font-size: 11px;
+  font-weight: 680;
+  line-height: 1.2;
+}
+
+.admin-listing-labels .admin-status {
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+
+.admin-listing-labels .admin-status-on-sale {
+  background: #edf3dc;
+  color: #3e531d;
+}
+
+.admin-listing-labels .admin-status-sold-out {
+  background: #f9eeea;
+  color: #8b422f;
+}
+
+.admin-listing-labels .admin-status-started {
+  background: #f0ebf2;
+  color: #604f69;
+}
+
+.admin-listing-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.admin-workspace .admin-inventory {
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-workspace .admin-inventory strong {
+  font-family: var(--font-display);
+  font-size: 19px;
+  line-height: 1;
+}
+
+.admin-workspace .admin-actions .button-delete {
+  width: 37px;
+  height: 37px;
+  flex: none;
+}
+
+.admin-empty-results {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 35px 15px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.admin-empty-results svg {
+  color: var(--violet);
+}
+
+.admin-empty-results h3 {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 720;
+}
+
+.admin-empty-results p {
+  font-size: 13px;
+}
+
+.admin-listing-summary {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 15px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fcf9fd;
+}
+
+.admin-listing-summary img {
+  width: 55px;
+  height: 49px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.admin-listing-summary strong {
+  display: block;
+  color: var(--ink);
+  font-weight: 720;
+  overflow-wrap: anywhere;
+}
+
+.admin-listing-summary p,
+.admin-listing-summary time {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.admin-editor .field small {
+  line-height: 1.4;
+}
+
+.admin-editor .field .admin-field-error {
+  color: var(--error);
+}
+
+.admin-availability {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-availability > div {
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.admin-availability > div:last-child {
+  border-color: #e3d7eb;
+  background: #f9f4fc;
+}
+
+.admin-availability dt {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.admin-availability dd {
+  margin-top: 3px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 25px;
+  font-weight: 710;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 740px) {
+  .admin-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-search-field {
+    grid-column: 1 / -1;
+  }
+
+  .admin-filters .field input,
+  .admin-filters .field select,
+  .admin-editor .field :is(input, select, textarea) {
+    font-size: 16px;
+  }
+
+  .admin-clear-filters {
+    min-height: 34px;
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .admin-workspace .admin-row {
+    grid-template-columns: 46px minmax(0, 1fr);
+    gap: 7px 9px;
+    padding: 11px 12px;
+  }
+
+  .admin-workspace .admin-row img {
+    width: 46px;
+    height: 46px;
+  }
+
+  .admin-workspace .admin-inventory {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+
+  .admin-workspace .admin-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .admin-workspace .admin-actions .button {
+    min-height: 42px;
+    padding-inline: 11px;
+  }
+
+  .admin-workspace .admin-actions .button-delete {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+@media (max-width: 440px) {
+  .admin-summary {
+    gap: 6px;
+  }
+
+  .admin-summary > div {
+    padding: 9px 8px 11px;
+  }
+
+  .admin-summary dt {
+    display: block;
+    font-size: 11px;
+  }
+
+  .admin-summary dt svg {
+    display: block;
+    margin-bottom: 4px;
+  }
+}

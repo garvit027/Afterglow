@@ -1,0 +1,35 @@
+.booking-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px 14px;
+  margin-bottom: 14px;
+}
+
+.booking-filter-bar p { font-size: 13px; color: var(--muted); }
+.booking-filter-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.booking-filter-options button {
+  min-height: 38px;
+  padding: 6px 13px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 620;
+}
+.booking-filter-options button:hover { border-color: var(--violet); }
+.booking-filter-options [aria-pressed="true"] { background: var(--ink); color: var(--white); border-color: var(--ink); }
+.booking-status.booking-past { background: var(--violet-soft); color: var(--violet); }
+.booking-card-heading h2 { overflow-wrap: anywhere; }
+
+@media (min-width: 761px) {
+  .booking-actions { max-width: 260px; }
+}
+
+@media (max-width: 440px) {
+  .booking-side { align-items: start; }
+  .booking-actions { gap: 3px 6px; }
+  .booking-filter-options button { padding-inline: 9px; font-size: 12px; }
+}

@@ -15,8 +15,9 @@ test('uses a chosen live section for the quoted price and reservation', async ({
   const review = page.getByRole('dialog', { name: 'Review booking' });
   await expect(review.getByText('Front Row', { exact: true })).toBeVisible();
   await expect(review.getByLabel('Booking total')).toHaveText('$129.60');
-  const booked = page.waitForResponse((response) => response.url().endsWith('/book') && response.status() === 201);
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  const booked = page.waitForResponse((response) => response.url().endsWith('/confirm') && response.ok());
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('dialog', { name: 'Test payment' }).getByRole('button', { name: 'Simulate successful payment' }).click();
   const bookingResponse = await booked;
   const { booking } = await bookingResponse.json();
   expect(booking.selection).toEqual({ kind: 'live', sectionId: 'front', sectionName: 'Front Row' });
@@ -52,7 +53,7 @@ test('refreshes the phone seat map when another customer books the selected seat
   });
   await expect(reservation).toBeOK();
 
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
   await expect(checkout.getByRole('alert')).toContainText('Some selected seats are no longer available');
   await expect(checkout.getByRole('heading', { name: 'Choose tickets' })).toBeFocused();
   await expect(firstSeat).toBeDisabled();
@@ -62,6 +63,7 @@ test('refreshes the phone seat map when another customer books the selected seat
 
   await checkout.getByRole('button', { name: 'Seat A2', exact: true }).click();
   await checkout.getByRole('button', { name: 'Review booking' }).click();
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('dialog', { name: 'Test payment' }).getByRole('button', { name: 'Simulate successful payment' }).click();
   await expect(page.getByRole('dialog', { name: 'Booking confirmed' }).getByText(/Seats: A2/)).toBeVisible();
 });

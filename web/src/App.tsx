@@ -2,19 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Asterisk, LayoutDashboard, LogOut, Ticket, UserRound, X } from 'lucide-react';
 import { AccessRequired, BookingsPage, ManagePage } from './AccountPages';
 import { api, ApiError, emptyFilters } from './api';
-import type { AuthProvider, Booking, EventInput, EventKind, Filters, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, EventInput, EventKind, Filters, PaymentHold, Session, TicketEvent } from './api';
 import { Catalog, Hero } from './Catalog';
 import { catalogKinds, catalogModes, defaultKind, kindForView } from './catalogModes';
 import { AuthDialog, BookDialog, ConfirmationDialog, ConfirmDialog, EventEditor, SeatsDialog } from './Dialogs';
 import { localInputDate, remaining } from './format';
 import { MovieRadar } from './MovieRadar';
 import { filterPreview } from './preview';
+import { activePaymentHold, forgetPaymentHold } from './paymentSession';
 import { oauthCallback, oauthErrorMessage, readView, storeSignInIntent, takeSignInIntent } from './oauth';
 import type { SignInIntent, View } from './oauth';
 
 type Modal =
   | { type: 'auth'; mode: 'signin' | 'register'; eventCode?: string; eventName?: string; initialError?: string }
-  | { type: 'book'; event: TicketEvent }
+  | { type: 'book'; event: TicketEvent; hold?: PaymentHold }
   | { type: 'confirmed' | 'cancel'; booking: Booking }
   | { type: 'edit'; event?: TicketEvent }
   | { type: 'seats' | 'delete'; event: TicketEvent };
@@ -75,6 +76,7 @@ export function App() {
   const [now, setNow] = useState(Date.now);
   const main = useRef<HTMLElement>(null);
   const token = session?.token;
+  const userId = session?.user.id;
   const admin = session?.user.role === 'admin';
   const kind = kindForView(view);
   const filters = filtersByKind[kind ?? defaultKind];
@@ -135,6 +137,24 @@ export function App() {
     return () => controller.abort();
   }, [token, handleError]);
 
+  useEffect(() => {
+    if (!token || !userId) return;
+    const id = activePaymentHold(userId);
+    if (!id) return;
+    const controller = new AbortController();
+    void api.getPaymentHold(token, id, controller.signal).then(({ hold, booking }) => {
+      if (controller.signal.aborted) return;
+      if (hold.status !== 'held') forgetPaymentHold(userId, id);
+      if (booking) setModal((current) => current ?? { type: 'confirmed', booking });
+      else if (hold.status === 'held') setModal((current) => current ?? { type: 'book', event: hold.event, hold });
+    }).catch((failure: unknown) => {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.status === 404) forgetPaymentHold(userId, id);
+      else if (failure instanceof ApiError && failure.status === 401) handleError(failure);
+    });
+    return () => controller.abort();
+  }, [token, userId, handleError]);
+
   const activeFilters = view === 'manage' ? emptyFilters : filters;
   const loadEvents = useCallback(
     async (signal: AbortSignal) => (await api.getEvents(token!, activeFilters, {
@@ -185,12 +205,34 @@ export function App() {
     setModal(null);
   }
 
-  function openBooking(event: TicketEvent) {
+  async function openBooking(event: TicketEvent) {
     setNow(Date.now());
     if (event.seatsAvailable <= 0 || Date.parse(event.dateTime) <= Date.now()) return;
-    setModal(session ? { type: 'book', event } : {
-      type: 'auth', mode: 'signin', eventCode: event.eventCode, eventName: event.name,
-    });
+    if (!session) {
+      setModal({ type: 'auth', mode: 'signin', eventCode: event.eventCode, eventName: event.name });
+      return;
+    }
+
+    const id = activePaymentHold(session.user.id);
+    if (id) {
+      try {
+        const { hold, booking } = await api.getPaymentHold(session.token, id);
+        if (hold.status !== 'held') forgetPaymentHold(session.user.id, id);
+        if (booking || hold.status === 'held') {
+          setModal((current) => current ?? (booking
+            ? { type: 'confirmed', booking }
+            : { type: 'book', event: hold.event, hold }));
+          return;
+        }
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 404) forgetPaymentHold(session.user.id, id);
+        else {
+          setNotice(handleError(failure));
+          return;
+        }
+      }
+    }
+    setModal((current) => current ?? { type: 'book', event });
   }
 
   const authenticate = useCallback(async (next: Session, intent: SignInIntent) => {
@@ -259,21 +301,9 @@ export function App() {
     }
   }
 
-  function book(event: TicketEvent, quoteId: string) {
-    return run(async () => {
-      try {
-        const { booking } = await api.book(token!, event.id, quoteId);
-        events.reload();
-        setModal({ type: 'confirmed', booking });
-      } catch (failure) {
-        if (failure instanceof ApiError && [400, 404, 409].includes(failure.status)) {
-          const updated = await api.getEvent(token!, event.id).catch(() => undefined);
-          if (updated) setModal({ type: 'book', event: updated.event });
-          events.reload();
-        }
-        throw failure;
-      }
-    });
+  function bookingConfirmed(booking: Booking) {
+    events.reload();
+    setModal({ type: 'confirmed', booking });
   }
 
   function cancel(booking: Booking) {
@@ -432,13 +462,16 @@ export function App() {
           onClose={closeModal}
         />
       )}
-      {modal?.type === 'book' && token && (
+      {modal?.type === 'book' && token && userId && (
         <BookDialog
           key={modal.event.id}
           event={modal.event}
           now={now}
           token={token}
-          onConfirm={book}
+          userId={userId}
+          initialHold={modal.hold}
+          onBooked={bookingConfirmed}
+          onInventoryChange={events.reload}
           onLoadError={handleError}
           onClose={closeModal}
         />

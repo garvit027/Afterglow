@@ -1,13 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
-test('edits a review and safely resolves an interrupted reservation using the same quote', async ({ page }) => {
-  const attempts: { quoteId: string; status: number; bookingId: string }[] = [];
-  await page.route('**/api/events/*/book', async (route) => {
-    const { quoteId } = route.request().postDataJSON();
+test('edits a review and safely resolves an interrupted payment using the same hold', async ({ page }) => {
+  const attempts: { path: string; status: number; bookingId: string }[] = [];
+  await page.route('**/api/payment-holds/*/confirm', async (route) => {
+    const { pathname } = new URL(route.request().url());
     const response = await route.fetch();
     const { booking } = await response.json();
-    attempts.push({ quoteId, status: response.status(), bookingId: booking.id });
+    attempts.push({ path: pathname, status: response.status(), bookingId: booking.id });
     if (attempts.length === 1) await route.abort('failed');
     else await route.fulfill({ response });
   });
@@ -32,7 +32,7 @@ test('edits a review and safely resolves an interrupted reservation using the sa
   await expect(review.getByRole('heading', { name: 'Review booking' })).toBeFocused();
   await expect(review.getByText('Front Row', { exact: true })).toBeVisible();
   await expect(review.getByLabel('Booking total')).toHaveText('$129.60');
-  await expect(review.getByText('Demo reservation', { exact: true })).toBeVisible();
+  await expect(review.getByText('Test checkout', { exact: true })).toBeVisible();
   expect(await review.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
   expect(attempts).toHaveLength(0);
 
@@ -43,15 +43,17 @@ test('edits a review and safely resolves an interrupted reservation using the sa
   await selection.getByRole('button', { name: 'Review booking' }).click();
   await expect(review.getByLabel('Booking total')).toHaveText('$64.80');
 
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
-  await expect(review.getByRole('alert')).toContainText('Retry to check the same reservation safely');
-  await expect(review.getByRole('button', { name: 'Edit selection' })).toBeDisabled();
-  await review.getByRole('button', { name: 'Retry reservation' }).click();
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
+  const payment = page.getByRole('dialog', { name: 'Test payment' });
+  await payment.getByRole('button', { name: 'Simulate successful payment' }).click();
+  await expect(payment.getByRole('alert')).toContainText('Retry to check the same hold safely');
+  await expect(payment.getByRole('button', { name: 'Simulate successful payment' })).toHaveCount(0);
+  await payment.getByRole('button', { name: 'Retry payment confirmation' }).click();
 
   const confirmation = page.getByRole('dialog', { name: 'Booking confirmed' });
   await expect(confirmation.getByText('$64.80', { exact: true })).toBeVisible();
-  expect(attempts.map(({ status }) => status)).toEqual([201, 200]);
-  expect(attempts[1].quoteId).toBe(attempts[0].quoteId);
+  expect(attempts.map(({ status }) => status)).toEqual([200, 200]);
+  expect(attempts[1].path).toBe(attempts[0].path);
   expect(attempts[1].bookingId).toBe(attempts[0].bookingId);
 
   const download = page.waitForEvent('download');
@@ -91,8 +93,8 @@ test('requires a fresh review when an administrator changes the quoted price', a
 
   const updated = await request.put(`/api/events/${event.id}`, { headers, data: { ticketPrice: 28 } });
   await expect(updated).toBeOK();
-  const stale = page.waitForResponse((response) => response.url().endsWith('/book'));
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  const stale = page.waitForResponse((response) => response.url().endsWith('/payment-holds'));
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
   expect((await stale).status()).toBe(409);
   await expect(selection.getByRole('alert')).toContainText('The ticket price changed');
   await expect(selection.getByLabel('Booking total')).toHaveText('$28');
@@ -100,6 +102,7 @@ test('requires a fresh review when an administrator changes the quoted price', a
 
   await selection.getByRole('button', { name: 'Review booking' }).click();
   await expect(review.getByLabel('Booking total')).toHaveText('$28');
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('dialog', { name: 'Test payment' }).getByRole('button', { name: 'Simulate successful payment' }).click();
   await expect(page.getByRole('dialog', { name: 'Booking confirmed' }).getByText('$28', { exact: true })).toBeVisible();
 });

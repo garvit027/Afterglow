@@ -40,9 +40,10 @@ test('books two tickets, downloads a calendar event, and cancels after reload', 
   await expect(checkout.getByLabel('Booking total')).toHaveText('$96');
   await checkout.getByRole('button', { name: 'Review booking' }).click();
   const review = page.getByRole('dialog', { name: 'Review booking' });
-  await expect(review.getByText('Demo reservation', { exact: true })).toBeVisible();
+  await expect(review.getByText('Test checkout', { exact: true })).toBeVisible();
   await expect(review.getByLabel('Booking total')).toHaveText('$96');
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('dialog', { name: 'Test payment' }).getByRole('button', { name: 'Simulate successful payment' }).click();
   await expect(page.getByRole('heading', { name: 'Booking confirmed' })).toBeVisible();
 
   const downloadPromise = page.waitForEvent('download');

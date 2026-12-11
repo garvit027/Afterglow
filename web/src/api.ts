@@ -73,6 +73,17 @@ export type BookingSelection =
   | { kind: 'live'; sectionId: SectionId; sectionName: string }
   | { kind: 'movie'; seatIds: string[] };
 
+export type PaymentMethod = 'upi' | 'card';
+export type PaymentProvider = 'simulator' | 'razorpay';
+
+export interface BookingPayment {
+  provider: PaymentProvider;
+  method: PaymentMethod;
+  amountMinor: number;
+  currency: 'INR';
+  reference: string;
+}
+
 export interface Booking {
   id: string;
   eventId: string;
@@ -82,6 +93,7 @@ export interface Booking {
   status: 'confirmed' | 'cancelled';
   event: TicketEvent;
   selection?: BookingSelection;
+  payment?: BookingPayment;
 }
 
 export interface CheckoutQuote {
@@ -94,6 +106,41 @@ export interface CheckoutQuote {
   selection?: BookingSelection;
   event: TicketEvent;
 }
+
+export interface PaymentHold extends Omit<CheckoutQuote, 'id'> {
+  id: string;
+  quoteId: string;
+  amountMinor: number;
+  currency: 'INR';
+  status: 'held' | 'confirmed' | 'expired' | 'cancelled' | 'failed';
+  provider: PaymentProvider | 'free';
+  method?: PaymentMethod;
+}
+
+export interface PaymentHoldResult {
+  hold: PaymentHold;
+  booking?: Booking;
+}
+
+export interface PaymentOrder {
+  provider: PaymentProvider;
+  orderId: string;
+  amountMinor: number;
+  currency: 'INR';
+  method: PaymentMethod;
+  keyId?: string;
+}
+
+export interface RazorpayProof {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+export type PaymentConfirmation =
+  | { method: PaymentMethod; outcome: 'success' | 'failure' }
+  | { method: 'free'; outcome: 'success' }
+  | ({ method: PaymentMethod } & RazorpayProof);
 
 export interface Filters {
   q: string;
@@ -211,9 +258,23 @@ export const api = {
     request<{ quote: CheckoutQuote }>(`/events/${encodeURIComponent(id)}/checkout`, {
       method: 'POST', token, body: input,
     }),
-  book: (token: string, id: string, quoteId: string) =>
-    request<{ booking: Booking; event: TicketEvent }>(`/events/${encodeURIComponent(id)}/book`, {
+  createPaymentHold: (token: string, id: string, quoteId: string) =>
+    request<PaymentHoldResult>(`/events/${encodeURIComponent(id)}/payment-holds`, {
       method: 'POST', token, body: { quoteId },
+    }),
+  getPaymentHold: (token: string, id: string, signal?: AbortSignal) =>
+    request<PaymentHoldResult>(`/payment-holds/${encodeURIComponent(id)}`, { token, signal }),
+  createPaymentOrder: (token: string, id: string, method: PaymentMethod) =>
+    request<{ order: PaymentOrder }>(`/payment-holds/${encodeURIComponent(id)}/order`, {
+      method: 'POST', token, body: { method },
+    }),
+  confirmPayment: (token: string, id: string, input: PaymentConfirmation) =>
+    request<PaymentHoldResult>(`/payment-holds/${encodeURIComponent(id)}/confirm`, {
+      method: 'POST', token, body: input,
+    }),
+  cancelPaymentHold: (token: string, id: string) =>
+    request<PaymentHoldResult>(`/payment-holds/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST', token, body: {},
     }),
   getBookings: (token: string, signal?: AbortSignal) =>
     request<{ bookings: Booking[] }>('/bookings/me', { token, signal }),

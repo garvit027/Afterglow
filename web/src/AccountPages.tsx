@@ -4,7 +4,7 @@ import {
   MapPin, Pencil, Plus, Search, Ticket, Trash2,
 } from 'lucide-react';
 import type { Booking, EventKind, TicketEvent } from './api';
-import { bookingDate, bookingReference, bookingSelectionText, downloadCalendar, downloadReservation, eventDate, eventImage, money, remaining } from './format';
+import { bookingDate, bookingReference, bookingSelectionText, downloadCalendar, downloadReservation, eventDate, eventImage, money, paymentMethodLabel, remaining, testPaymentAmount } from './format';
 import './booking-history.css';
 import './admin.css';
 
@@ -118,6 +118,11 @@ export function BookingsPage({
                     <span><Ticket size={16} aria-hidden="true" /> {remaining(booking.tickets)}</span>
                   </div>
                   {booking.selection && <p className="booking-allocation">{bookingSelectionText(booking)}</p>}
+                  {booking.payment && (
+                    <p className="booking-test-payment">
+                      Test payment {testPaymentAmount(booking.payment.amountMinor)} · {paymentMethodLabel(booking.payment.method)}
+                    </p>
+                  )}
                   <p className="booking-reference">
                     <History size={15} aria-hidden="true" /> Booked {bookingDate(booking.bookedAt)}
                     <span aria-hidden="true">·</span>

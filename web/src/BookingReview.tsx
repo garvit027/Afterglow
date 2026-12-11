@@ -10,14 +10,14 @@ interface BookingReviewProps {
   retry: boolean;
   error: string;
   onEdit: () => void;
-  onReserve: () => Promise<void>;
+  onContinue: () => Promise<void>;
 }
 
 function secondsRemaining(expiresAt: string) {
   return Math.max(0, Math.ceil((Date.parse(expiresAt) - Date.now()) / 1000));
 }
 
-export function BookingReview({ quote, busy, retry, error, onEdit, onReserve }: BookingReviewProps) {
+export function BookingReview({ quote, busy, retry, error, onEdit, onContinue }: BookingReviewProps) {
   const [seconds, setSeconds] = useState(() => secondsRemaining(quote.expiresAt));
   const expires = seconds <= 0;
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -29,13 +29,13 @@ export function BookingReview({ quote, busy, retry, error, onEdit, onReserve }: 
     return () => window.clearInterval(timer);
   }, [quote.expiresAt]);
 
-  function reserve(event: FormEvent) {
+  function continueToPayment(event: FormEvent) {
     event.preventDefault();
-    if (!busy && (retry || secondsRemaining(quote.expiresAt) > 0)) void onReserve();
+    if (!busy && (retry || secondsRemaining(quote.expiresAt) > 0)) void onContinue();
   }
 
   return (
-    <form className="booking-review" onSubmit={reserve}>
+    <form className="booking-review" onSubmit={continueToPayment}>
       <div className="review-details">
         <div className="review-details-heading">
           <span><Ticket size={17} aria-hidden="true" /> Your selection</span>
@@ -55,8 +55,8 @@ export function BookingReview({ quote, busy, retry, error, onEdit, onReserve }: 
       <div className="review-demo">
         <Info size={18} aria-hidden="true" />
         <div>
-          <strong>Demo reservation</strong>
-          <p>Amount charged {money(0)}. Tickets remain available to others until your reservation is confirmed.</p>
+          <strong>Test checkout</strong>
+          <p>Continue to start a timed hold and see the test payment amount.</p>
         </div>
       </div>
       {expires && !retry && <p className="form-error" role="status">This review has expired. Return to your selection to review current tickets.</p>}
@@ -66,7 +66,7 @@ export function BookingReview({ quote, busy, retry, error, onEdit, onReserve }: 
           <ArrowLeft size={16} aria-hidden="true" /> Edit selection
         </button>
         <button className="button button-lime" disabled={busy || (expires && !retry)}>
-          {busy ? 'Reserving…' : retry ? 'Retry reservation' : 'Reserve tickets'} <ArrowRight size={17} aria-hidden="true" />
+          {busy ? 'Starting hold…' : retry ? 'Retry hold creation' : 'Continue to payment'} <ArrowRight size={17} aria-hidden="true" />
         </button>
       </div>
     </form>

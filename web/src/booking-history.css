@@ -23,6 +23,7 @@
 .booking-filter-options [aria-pressed="true"] { background: var(--ink); color: var(--white); border-color: var(--ink); }
 .booking-status.booking-past { background: var(--violet-soft); color: var(--violet); }
 .booking-card-heading h2 { overflow-wrap: anywhere; }
+.booking-test-payment { margin-top: 5px; color: var(--muted); font-size: 12px; font-weight: 620; }
 
 @media (min-width: 761px) {
   .booking-actions { max-width: 260px; }

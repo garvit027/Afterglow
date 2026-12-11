@@ -32,8 +32,9 @@ test('books a selected movie showtime and keeps live events in their own catalog
   await checkout.getByRole('button', { name: 'Review booking' }).click();
   const review = page.getByRole('dialog', { name: 'Review booking' });
   await expect(review.getByText('A1, A2', { exact: true })).toBeVisible();
-  const booked = page.waitForResponse((response) => response.url().endsWith('/book') && response.status() === 201);
-  await review.getByRole('button', { name: 'Reserve tickets' }).click();
+  const booked = page.waitForResponse((response) => response.url().endsWith('/confirm') && response.ok());
+  await review.getByRole('button', { name: 'Continue to payment' }).click();
+  await page.getByRole('dialog', { name: 'Test payment' }).getByRole('button', { name: 'Simulate successful payment' }).click();
   const bookingResponse = await booked;
   const result = await bookingResponse.json();
   expect(result.booking.event.eventCode).toBe('LAST-LIGHTHOUSE-02');

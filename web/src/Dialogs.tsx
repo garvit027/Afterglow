@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactNode, Ref } from 'react';
+import type { FormEvent, ReactNode, Ref, RefObject } from 'react';
 import {
   ArrowRight, CalendarDays, Check, Clock, Eye, EyeOff, MapPin, Minus, Plus, Ticket, X,
 } from 'lucide-react';
 import { api, ApiError } from './api';
-import type { AuthProvider, Booking, BookingInput, BookingLayout, CheckoutQuote, EventInput, EventKind, LiveSection, MovieSeat, SectionId, Session, TicketEvent } from './api';
+import type { AuthProvider, Booking, BookingInput, BookingLayout, CheckoutQuote, EventInput, EventKind, LiveSection, MovieSeat, PaymentConfirmation, PaymentHold, PaymentHoldResult, PaymentMethod, SectionId, Session, TicketEvent } from './api';
 import { LiveSectionMap, MovieSeatMap } from './BookingMaps';
 import { BookingReview } from './BookingReview';
+import { holdSeconds, PaymentStep } from './PaymentStep';
+import { forgetPaymentHold, rememberPaymentHold } from './paymentSession';
+import { openRazorpayTestCheckout } from './razorpayCheckout';
 import './checkout.css';
 import { catalogKinds, catalogModes, defaultKind } from './catalogModes';
 import {
   bookingReference, bookingSelectionText, bookingTotal, categoryLabel, downloadCalendar, downloadReservation, eventDate, eventImage,
-  localInputDate, money, movieRuntime, remaining,
+  localInputDate, money, movieRuntime, remaining, testPaymentAmount,
 } from './format';
 
 function errorText(error: unknown) {
@@ -24,12 +27,14 @@ interface ModalProps {
   wide?: boolean;
   className?: string;
   headingRef?: Ref<HTMLHeadingElement>;
+  dialogRef?: RefObject<HTMLDialogElement | null>;
   onClose: () => void;
   children: ReactNode;
 }
 
-export function Modal({ title, busy, wide, className, headingRef, onClose, children }: ModalProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
+export function Modal({ title, busy, wide, className, headingRef, dialogRef, onClose, children }: ModalProps) {
+  const localDialog = useRef<HTMLDialogElement>(null);
+  const dialog = dialogRef ?? localDialog;
   const titleId = useId();
 
   useEffect(() => {
@@ -45,7 +50,7 @@ export function Modal({ title, busy, wide, className, headingRef, onClose, child
         }
       });
     };
-  }, []);
+  }, [dialog]);
 
   return (
     <dialog
@@ -237,7 +242,10 @@ interface BookDialogProps {
   event: TicketEvent;
   now: number;
   token: string;
-  onConfirm: (event: TicketEvent, quoteId: string) => Promise<void>;
+  userId: string;
+  initialHold?: PaymentHold;
+  onBooked: (booking: Booking) => void;
+  onInventoryChange: () => void;
   onLoadError: (failure: unknown) => string;
   onClose: () => void;
 }
@@ -252,17 +260,25 @@ interface LayoutState {
   error: string;
 }
 
-export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose }: BookDialogProps) {
-  const [quantity, setQuantity] = useState(1);
-  const [sectionId, setSectionId] = useState<SectionId>();
+export function BookDialog({
+  event, now, token, userId, initialHold, onBooked, onInventoryChange, onLoadError, onClose,
+}: BookDialogProps) {
+  const [quantity, setQuantity] = useState(initialHold?.tickets ?? 1);
+  const [sectionId, setSectionId] = useState<SectionId | undefined>(
+    initialHold?.selection?.kind === 'live' ? initialHold.selection.sectionId : undefined,
+  );
   const [selectedSeats, setSelectedSeats] = useState<ChosenSeat[]>([]);
   const [availability, setAvailability] = useState<LayoutState>({ page: 1, loading: true, error: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [quote, setQuote] = useState<CheckoutQuote>();
-  const [retryReservation, setRetryReservation] = useState(false);
+  const [hold, setHold] = useState<PaymentHold | undefined>(initialHold);
+  const [retryHold, setRetryHold] = useState(false);
+  const [retryPayment, setRetryPayment] = useState<PaymentConfirmation>();
+  const [method, setMethod] = useState<PaymentMethod>(initialHold?.method ?? 'upi');
   const heading = useRef<HTMLHeadingElement>(null);
-  const reviewing = Boolean(quote);
+  const checkoutDialog = useRef<HTMLDialogElement>(null);
+  const step = hold ? 'payment' : quote ? 'review' : 'selection';
   const currentRequest = useRef<AbortController>(null);
   const layout = availability.layout;
   const section = layout?.kind === 'live' ? layout.sections.find(({ id }) => id === sectionId) : undefined;
@@ -327,7 +343,7 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
     const title = heading.current;
     title?.closest('dialog')?.scrollTo({ top: 0 });
     title?.focus({ preventScroll: true });
-  }, [reviewing]);
+  }, [step]);
 
   function selectSection(next: LiveSection) {
     setSectionId(next.id);
@@ -361,7 +377,7 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
     try {
       const result = await api.createCheckout(token, event.id, input);
       setQuote(result.quote);
-      setRetryReservation(false);
+      setRetryHold(false);
     } catch (failure) {
       setError(onLoadError(failure));
       if (failure instanceof ApiError && [400, 404, 409].includes(failure.status)) await refreshAvailability();
@@ -370,37 +386,190 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
     }
   }
 
-  async function reserve() {
+  function applyHold(result: PaymentHoldResult) {
+    const next = result.hold;
+    setHold(next);
+    if (next.method) setMethod(next.method);
+    if (next.status === 'held') rememberPaymentHold(userId, next.id);
+    else forgetPaymentHold(userId, next.id);
+    if (next.id !== hold?.id || next.status !== hold.status) onInventoryChange();
+    if (result.booking) onBooked(result.booking);
+  }
+
+  function requestUncertain(failure: unknown) {
+    return !(failure instanceof ApiError) || failure.status === 0 ||
+      failure.status >= 500 || (failure.status >= 200 && failure.status < 300);
+  }
+
+  async function startHold() {
     if (busy || !quote) return;
     setBusy(true);
     setError('');
     try {
-      await onConfirm(event, quote.id);
+      applyHold(await api.createPaymentHold(token, event.id, quote.id));
+      setRetryHold(false);
+      setRetryPayment(undefined);
     } catch (failure) {
       if (failure instanceof ApiError && [400, 404, 409].includes(failure.status)) {
         setQuote(undefined);
-        setRetryReservation(false);
-        setError(errorText(failure));
+        setRetryHold(false);
+        setError(onLoadError(failure));
         await refreshAvailability();
       } else {
-        const uncertain = !(failure instanceof ApiError) || failure.status === 0 ||
-          failure.status >= 500 || (failure.status >= 200 && failure.status < 300);
-        if (uncertain) setRetryReservation(true);
-        setError(uncertain ? 'We couldn’t verify the result. Retry to check the same reservation safely.' : errorText(failure));
+        const uncertain = requestUncertain(failure);
+        setRetryHold(uncertain);
+        setError(uncertain ? 'We couldn’t verify this hold. Retry to check the same selection.' : onLoadError(failure));
       }
     } finally {
       setBusy(false);
     }
   }
 
-  const eventDetails = quote?.event ?? event;
+  async function refreshHold(id: string) {
+    const result = await api.getPaymentHold(token, id);
+    applyHold(result);
+    if (result.hold.status !== 'held') setRetryPayment(undefined);
+    return result;
+  }
+
+  async function confirm(holding: PaymentHold, input: PaymentConfirmation) {
+    try {
+      const result = await api.confirmPayment(token, holding.id, input);
+      applyHold(result);
+      if (result.hold.status === 'held') {
+        setRetryPayment(input);
+        setError('Payment confirmation is pending. Retry to check the same hold.');
+      } else {
+        setRetryPayment(undefined);
+      }
+    } catch (failure) {
+      if (requestUncertain(failure)) {
+        setRetryPayment(input);
+        setError('We couldn’t verify the payment result. Retry to check the same hold safely.');
+        return;
+      }
+      setRetryPayment(undefined);
+      setError(onLoadError(failure));
+      try { await refreshHold(holding.id); } catch {
+        // Keep the payment error visible if status could not be refreshed.
+      }
+    }
+  }
+
+  async function pay(outcome: 'success' | 'failure' = 'success') {
+    if (!hold || hold.status !== 'held' || busy || retryPayment || holdSeconds(hold.expiresAt) <= 0) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (hold.provider === 'free') {
+        await confirm(hold, { method: 'free', outcome: 'success' });
+        return;
+      }
+      const { order } = await api.createPaymentOrder(token, hold.id, method);
+      if (order.provider !== hold.provider || order.amountMinor !== hold.amountMinor || order.currency !== hold.currency || order.method !== method) {
+        throw new Error('The payment order does not match the held tickets.');
+      }
+      setHold((current) => current?.id === hold.id ? { ...current, method: order.method } : current);
+      if (order.provider === 'simulator') {
+        await confirm(hold, { method: order.method, outcome });
+        return;
+      }
+
+      const result = await openRazorpayTestCheckout(order, hold.expiresAt,
+        () => checkoutDialog.current?.close(),
+        () => {
+          const dialog = checkoutDialog.current;
+          if (dialog?.isConnected && !dialog.open) dialog.showModal();
+          heading.current?.focus({ preventScroll: true });
+        });
+      if (result.type === 'success') {
+        await confirm(hold, { method: order.method, ...result.proof });
+      } else if (result.type === 'failed') {
+        applyHold(await api.cancelPaymentHold(token, hold.id));
+        setError('Razorpay Test Mode declined the payment.');
+      } else if (result.type === 'expired') {
+        await refreshHold(hold.id);
+      } else {
+        setError('Razorpay checkout was closed. You can try again before the hold expires.');
+      }
+    } catch (failure) {
+      setError(onLoadError(failure));
+      if (!(failure instanceof ApiError) || failure.status !== 401) {
+        try { await refreshHold(hold.id); } catch {
+          // Preserve the order or gateway error.
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryConfirmation() {
+    if (!hold || !retryPayment || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await confirm(hold, retryPayment);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkStatus() {
+    if (!hold || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { hold: current } = await refreshHold(hold.id);
+      if (current.status === 'held' && retryPayment) setError('Payment confirmation is still pending. Retry to check the same hold.');
+    } catch (failure) {
+      setError(onLoadError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function releaseHold(closeAfter = false, returnAfter = false) {
+    if (!hold || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.cancelPaymentHold(token, hold.id);
+      applyHold(result);
+      if (!result.booking) {
+        if (closeAfter) onClose();
+        else if (returnAfter) await backToSelection();
+      }
+    } catch (failure) {
+      setError(onLoadError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function backToSelection() {
+    setHold(undefined);
+    setQuote(undefined);
+    setError('');
+    setRetryPayment(undefined);
+    setRetryHold(false);
+    await refreshAvailability();
+  }
+
+  function closeCheckout() {
+    if (hold?.status === 'held' && !retryPayment) void releaseHold(true);
+    else onClose();
+  }
+
+  const eventDetails = hold?.event ?? quote?.event ?? event;
   return (
     <Modal
-      title={quote ? 'Review booking' : 'Choose tickets'}
+      title={hold ? 'Test payment' : quote ? 'Review booking' : 'Choose tickets'}
       headingRef={heading}
-      onClose={onClose}
+      dialogRef={checkoutDialog}
+      onClose={closeCheckout}
       busy={busy}
-      className={quote ? 'booking-dialog booking-dialog-review' : 'booking-dialog'}
+      className={hold ? 'booking-dialog booking-dialog-payment' : quote ? 'booking-dialog booking-dialog-review' : 'booking-dialog'}
     >
       <div className="dialog-event checkout-event">
         <img src={eventImage(eventDetails)} alt="" />
@@ -413,14 +582,30 @@ export function BookDialog({ event, now, token, onConfirm, onLoadError, onClose 
           </div>
         </div>
       </div>
-      {quote ? (
+      {hold ? (
+        <PaymentStep
+          key={hold.id}
+          hold={hold}
+          method={hold.method ?? method}
+          methodLocked={Boolean(hold.method)}
+          busy={busy}
+          retry={Boolean(retryPayment)}
+          error={error}
+          onMethod={setMethod}
+          onPay={(outcome) => void pay(outcome)}
+          onRetry={() => void retryConfirmation()}
+          onCancel={() => void releaseHold()}
+          onReturn={() => void (hold.status === 'held' ? releaseHold(false, true) : backToSelection())}
+          onStatus={() => void checkStatus()}
+        />
+      ) : quote ? (
         <BookingReview
           quote={quote}
           busy={busy}
-          retry={retryReservation}
+          retry={retryHold}
           error={error}
           onEdit={() => { setQuote(undefined); setError(''); }}
-          onReserve={reserve}
+          onContinue={startHold}
         />
       ) : (
         <>
@@ -509,7 +694,9 @@ export function ConfirmationDialog({
   return (
     <Modal title={cancelled ? 'Booking cancelled' : 'Booking confirmed'} onClose={onClose}>
       <p className="dialog-intro">
-        {cancelled ? 'This reservation was cancelled. Its record is in My Bookings.' : 'Your demo reservation is saved in My Bookings.'}
+        {cancelled ? 'This reservation was cancelled. Its record is in My Bookings.'
+          : booking.payment ? 'Test payment complete. Your reservation is saved in My Bookings.'
+            : 'Your demo reservation is saved in My Bookings.'}
       </p>
       <div className="ticket-pass">
         <div className="ticket-pass-top">
@@ -519,6 +706,12 @@ export function ConfirmationDialog({
         <h3>{booking.event.name}</h3>
         <p>{eventDate(booking.event.dateTime)} · {booking.event.venue}</p>
         {booking.selection && <p className="ticket-selection">{bookingSelectionText(booking)}</p>}
+        {booking.payment && (
+          <>
+            <p className="ticket-selection">Test payment {testPaymentAmount(booking.payment.amountMinor)} · {booking.payment.method === 'upi' ? 'UPI' : 'Card'}</p>
+            <p className="ticket-payment-reference">Payment ref {booking.payment.reference}</p>
+          </>
+        )}
         <div className="ticket-pass-stub booking-receipt-stub">
           <div><span>Booking reference</span><strong>{bookingReference(booking.id)}</strong></div>
           <div><span>Reservation total</span><strong>{money(booking.totalPrice)}</strong></div>

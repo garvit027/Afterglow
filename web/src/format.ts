@@ -8,6 +8,9 @@ const wholeMoneyFormat = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 const decimalMoneyFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const testAmountFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+export const testPaymentAmount = (amountMinor: number) => testAmountFormat.format(amountMinor / 100);
+export const paymentMethodLabel = (method: NonNullable<Booking['payment']>['method']) => method === 'upi' ? 'UPI' : 'Card';
 const eventDateFormat = new Intl.DateTimeFormat('en-US', {
   weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
 });
@@ -65,7 +68,7 @@ function downloadFile(content: string, type: string, filename: string) {
 }
 
 export function downloadReservation(booking: Booking) {
-  const { event } = booking;
+  const { event, payment } = booking;
   const reference = bookingReference(booking.id);
   const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const details = [
@@ -75,10 +78,17 @@ export function downloadReservation(booking: Booking) {
     ['Tickets', remaining(booking.tickets)],
     ...(booking.selection ? [['Allocation', bookingSelectionText(booking)]] : []),
     ['Reservation total', money(booking.totalPrice)],
+    ...(payment ? [
+      ['Test payment', `${testPaymentAmount(payment.amountMinor)} · ${paymentMethodLabel(payment.method)}`],
+      ['Payment reference', payment.reference],
+    ] : []),
     ['Booking reference', reference],
   ];
   const rows = details.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('\n');
   const archiveNotice = event.isDeleted ? '<p>The organiser has removed this listing from discovery.</p>' : '';
+  const paymentNotice = payment
+    ? `Test payment through ${payment.provider === 'razorpay' ? 'Razorpay Test Mode' : 'the local simulator'}. Real charge ₹0.`
+    : 'Demo reservation. No payment was collected.';
   const content = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Afterglow reservation · ${escape(event.name)}</title>
@@ -93,7 +103,7 @@ export function downloadReservation(booking: Booking) {
   @media print { body { padding: 0; background: #fff; } main { margin: 0; } }
 </style></head><body><main>
 <header>Afterglow reservation</header><h1>${escape(event.name)}</h1><dl>${rows}</dl>
-${archiveNotice}<p>Demo reservation. No payment was collected. Check My Bookings for the current reservation status.</p>
+${archiveNotice}<p>${paymentNotice} Check My Bookings for the current reservation status.</p>
 </main></body></html>`;
   downloadFile(content, 'text/html;charset=utf-8', `afterglow-${reference}.html`);
 }

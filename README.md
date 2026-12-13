@@ -47,25 +47,12 @@ Use the demo credentials with a local demo database. Public registration always 
 
 ### Import an existing local database
 
-Point `DATABASE_URL` at an empty PostgreSQL database and run the import before any seed command. The import copies accounts, reservations, and inventory in one transaction and opens the SQLite source read-only. Users can restart any Google sign-in attempt after switching databases.
+Point `DATABASE_URL` at an empty PostgreSQL database and run the import before any seed command. The import copies accounts, reservations, and inventory in one transaction and opens the SQLite source read-only.
 
 ```sh
 npm --prefix server run import:sqlite -- data/afterglow.sqlite
 ```
 
-### Enable Google sign-in
-
-1. Create a **Web application** OAuth client in Google Cloud and configure its consent screen. Add your Google account as a test user if the consent screen is in testing mode. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect)
-2. Register the exact authorized redirect URI. For the built local app, use `http://127.0.0.1:3000/api/auth/oauth/google/callback`. For Vite development, use `http://127.0.0.1:5173/api/auth/oauth/google/callback`.
-3. Add these values to `server/.env` alongside the existing `JWT_SECRET`. Use the URI that matches the frontend origin you open, and restart the API.
-
-   ```dotenv
-   GOOGLE_CLIENT_ID=your-web-client-id.apps.googleusercontent.com
-   GOOGLE_CLIENT_SECRET=your-web-client-secret
-   GOOGLE_REDIRECT_URI=http://127.0.0.1:3000/api/auth/oauth/google/callback
-   ```
-
-The sign-in dialog shows Google when the provider is configured. Google accounts receive the customer role. If a password account already uses the same email address, sign in with your password. For deployment use an HTTPS callback on your app’s public origin and keep the client secret on the server. [Google OAuth web server flow](https://developers.google.com/identity/protocols/oauth2/web-server)
 
 ### Test UPI and card payments
 
@@ -84,21 +71,12 @@ npm --prefix server start
 
 Open [the production build](http://127.0.0.1:3000). Express serves the built frontend and the API from the same origin.
 
-## Deploy on Render and Neon
-
-1. Create a free PostgreSQL project in Neon and copy its connection URL with the supplied TLS options. [Neon plans](https://neon.com/docs/introduction/plans)
-2. Connect this GitHub repository to a **Free Web Service** on Render. Use `main` and leave the root directory at the repository root. The service hosts the website and API together. [Render Web Services](https://render.com/docs/web-services)
-3. Set the build command to `npm_config_include=dev npm run setup && npm run build`, the start command to `npm run seed && npm --prefix server start`, and the health check path to `/api/health`.
-4. Set `NODE_ENV=production`, `HOST=0.0.0.0`, `DATABASE_URL` to your Neon connection URL, and `JWT_SECRET` to a generated secret. Render provides `PORT`. To provision an admin, also set `DEMO_ADMIN_EMAIL` and `DEMO_ADMIN_PASSWORD` to your own values in the service environment.
-
-Render’s free web service sleeps after inactivity, so the first request can be slow. Neon’s free plan has usage limits. [Render free limits](https://render.com/docs/free) · [Neon free limits](https://neon.com/docs/introduction/plans)
 
 ## Assessment links
 
 - [Architecture and requirement traceability](docs/architecture.md)
 - [OpenAPI 3.1 contract](docs/openapi.yaml)
 - [Test report](docs/test-report.md)
-- [Codex chat history](prompts/)
 
 ## Verify
 
@@ -160,12 +138,22 @@ Git history records failing backend specifications before their corresponding im
 
 <img src="docs/screenshots/mobile.webp" width="390" alt="Afterglow catalog on a phone">
 
-## My AI Usage
+## Assessment links
 
-Garvit Juneja supplied the assessment brief, chose the product direction, and requested refinements to the catalog, booking flow, payment simulator, and deployment setup. OpenAI Codex helped turn those requirements into tests, wrote and revised code, migrated persistence to PostgreSQL, drafted the OpenAPI contract, and ran verification. The Git co-author trailers mark AI-assisted commits. The conversation messages are retained in [`prompts/`](prompts/) with local path and personal information redaction.
+- [Architecture and requirement traceability](docs/architecture.md)
+- [OpenAPI 3.1 contract](docs/openapi.yaml)
+- [Test report](docs/test-report.md)
 
-OpenAI ImageGen generated the live-event and fictional screening artwork shipped with the demo, including the concert and theatre hero images. Codex sourced the film previews from the studios’ public promotional pages and verified official video and image URLs. The chat records include the earlier watchlist art exploration.
+## Verify
 
-### Workflow reflection
+Create a separate PostgreSQL database for verification, such as `createdb afterglow_test`, and set `TEST_DATABASE_URL` to its connection URL in your shell.
 
-AI made it faster to explore the UI and turn the assessment requirements into test cases. The checkout iterations used tests to pin down what happens when inventory or price changes during review, a confirmation response is lost, or a payment finishes after the hold expires. The PostgreSQL port reruns those cases against separate database connections to verify that simultaneous reservations still cannot claim the same seat. The history and test report make the results reproducible.
+```sh
+npm run check
+npm test
+npm run test:coverage
+npx playwright install chromium
+npm run test:e2e
+```
+
+The API and browser tests create isolated PostgreSQL schemas. The API tests cover the booking rules over HTTP. The browser tests start both services on separate ports and seed their own schema. To use a locally installed Chromium-family browser, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its executable path. Git history records failing backend specifications before their corresponding implementations. Run `git log --reverse --format='%h %s'` to see the sequence. The final test report includes the results and coverage from the verified revision.

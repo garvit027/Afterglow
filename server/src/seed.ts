@@ -17,6 +17,22 @@ async function prepareDemoUser(role: User['role'], name: string, email: string, 
   return { user, passwordHash: await hashPassword(passwordInput(password)) };
 }
 
+function demoAccounts() {
+  const production = process.env.NODE_ENV === 'production';
+  return ([
+    { role: 'admin', name: 'Afterglow Admin', prefix: 'DEMO_ADMIN', email: 'admin@afterglow.test', password: 'AfterglowAdmin123!' },
+    { role: 'user', name: 'Alex Morgan', prefix: 'DEMO_USER', email: 'guest@afterglow.test', password: 'AfterglowGuest123!' },
+  ] as const).flatMap((defaults) => {
+    const email = process.env[`${defaults.prefix}_EMAIL`];
+    const password = process.env[`${defaults.prefix}_PASSWORD`];
+    if (production && !email && !password) return [];
+    if (production && (!email || !password || password === defaults.password)) {
+      throw new Error(`Set a custom ${defaults.prefix}_EMAIL and ${defaults.prefix}_PASSWORD together for production seeding.`);
+    }
+    return [prepareDemoUser(defaults.role, defaults.name, email ?? defaults.email, password ?? defaults.password)];
+  });
+}
+
 function demoDate(now: Date, { daysFromToday, hourUtc = 18 }: DemoEvent) {
   const date = new Date(now);
   date.setUTCDate(date.getUTCDate() + daysFromToday);
@@ -25,35 +41,29 @@ function demoDate(now: Date, { daysFromToday, hourUtc = 18 }: DemoEvent) {
 }
 
 const events: DemoEvent[] = JSON.parse(readFileSync(new URL('../data/demo-events.json', import.meta.url), 'utf8'));
-const accounts = await Promise.all([
-  prepareDemoUser('admin', 'Afterglow Admin', process.env.DEMO_ADMIN_EMAIL ?? 'admin@afterglow.test',
-    process.env.DEMO_ADMIN_PASSWORD ?? 'AfterglowAdmin123!'),
-  prepareDemoUser('user', 'Alex Morgan', process.env.DEMO_USER_EMAIL ?? 'guest@afterglow.test',
-    process.env.DEMO_USER_PASSWORD ?? 'AfterglowGuest123!'),
-]);
+const accounts = await Promise.all(demoAccounts());
 const now = new Date();
-const db = openConfiguredDatabase();
+const db = await openConfiguredDatabase();
 
 try {
-  const result = writeTransaction(db, () => {
+  const result = await writeTransaction(db, async (tx) => {
     let usersAdded = 0;
     let eventsAdded = 0;
-    const findUser = db.prepare('SELECT role FROM users WHERE email = ?');
     for (const { user, passwordHash } of accounts) {
-      const existing = findUser.get(user.email);
+      const { rows: [existing] } = await tx.query<{ role: User['role'] }>('SELECT role FROM users WHERE lower(email) = lower($1)', [user.email]);
       if (existing && existing.role !== user.role) {
         throw new Error(`An account for the demo ${user.role} email already exists with a different role.`);
       }
       if (!existing) {
-        insertUser(db, user, passwordHash);
+        await insertUser(tx, user, passwordHash);
         usersAdded++;
       }
     }
 
-    const findEvent = db.prepare('SELECT id FROM events WHERE event_code = ?');
     for (const event of events) {
-      if (!findEvent.get(event.eventCode)) {
-        createEvent(db, { ...event, dateTime: demoDate(now, event) });
+      const exists = await tx.query('SELECT 1 FROM events WHERE event_code = $1', [event.eventCode]);
+      if (!exists.rowCount) {
+        await createEvent(tx, { ...event, dateTime: demoDate(now, event) });
         eventsAdded++;
       }
     }
@@ -61,5 +71,5 @@ try {
   });
   console.log(`Demo data ready. Added ${result.usersAdded} accounts and ${result.eventsAdded} events.`);
 } finally {
-  db.close();
+  await db.end();
 }

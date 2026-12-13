@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import { diskDatabase, EVENT_INPUT, fixture } from './support.ts';
+import { testSchema, EVENT_INPUT, fixture, rejectWrites } from './support.ts';
 
 const LIVE_CHOICE = { tickets: 2, sectionId: 'front' };
 const MOVIE_CHOICE = { tickets: 2, seatIds: ['A1', 'A2'] };
 
-async function setup(t: TestContext, kind: 'live' | 'movie' = 'live', databasePath?: string, dateTime = EVENT_INPUT.dateTime) {
-  const system = await fixture(t, { databasePath });
+async function setup(t: TestContext, kind: 'live' | 'movie' = 'live', schema?: string, dateTime = EVENT_INPUT.dateTime) {
+  const system = await fixture(t, { schema });
   const admin = (await system.login()).body.token;
   const guest = (await system.register()).body.token;
   const created = await system.api('/events', {
@@ -135,9 +135,9 @@ test('expires exactly at the quote deadline and never extends past the event sta
 });
 
 test('two database connections redeem a quote once and replay its booking after cancellation or archive', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { api, admin, guest, path, event, checkout, confirm, list, time } = await setup(t, 'live', databasePath);
-  const other = await fixture(t, { databasePath });
+  const schema = testSchema(t);
+  const { api, admin, guest, path, event, checkout, confirm, list, time } = await setup(t, 'live', schema);
+  const other = await fixture(t, { schema });
   const { body } = await checkout();
   const results = await Promise.all([
     confirm(body.quote.id),
@@ -180,17 +180,12 @@ test('cleans up old unredeemed quotes while keeping successful confirmation retr
 test('confirmation rolls back the booking and seats if recording quote redemption fails', async (t) => {
   const { api, db, guest, event, path, checkout, confirm, list } = await setup(t, 'movie');
   const { quote } = (await checkout(MOVIE_CHOICE)).body;
-  db.exec(`
-    CREATE TRIGGER fail_quote_redemption BEFORE UPDATE OF booking_id ON checkout_quotes
-    BEGIN
-      SELECT RAISE(ABORT, 'Injected redemption write failure');
-    END;
-  `);
+  const restoreWrites = await rejectWrites(db, 'checkout_quotes', 'UPDATE OF booking_id');
   t.mock.method(console, 'error', () => {});
   assert.equal((await confirm(quote.id)).status, 500);
   assert.deepEqual(await list(), []);
   assert.equal((await api(path, { token: guest })).body.event.seatsAvailable, event.seatsAvailable);
-  db.exec('DROP TRIGGER fail_quote_redemption');
+  await restoreWrites();
   const retried = await confirm(quote.id);
   assert.equal(retried.status, 201);
   assert.deepEqual(retried.body.booking.selection, quote.selection);

@@ -1,6 +1,6 @@
 import express from 'express';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Database } from './database.ts';
 import { authenticate, authRoutes } from './auth.ts';
 import { bookingRoutes, bookTickets } from './bookings.ts';
 import { quoteTickets } from './checkout.ts';
@@ -12,7 +12,7 @@ import { createPaymentHold, paymentHoldRoutes } from './payment-holds.ts';
 import { refreshPaymentAvailability } from './payment-inventory.ts';
 
 export type AppOptions = {
-  db: DatabaseSync;
+  db: Database;
   jwtSecret: string;
   now?: () => Date;
   oauthProviders?: readonly OAuthProvider[];
@@ -56,8 +56,8 @@ export function createApp({ db, jwtSecret, now = () => new Date(), oauthProvider
   events.post('/:id/checkout', quoteTickets(db, now));
   events.post('/:id/payment-holds', createPaymentHold(db, now));
   events.post('/:id/book', bookTickets(db, now));
-  const refreshOnRead: RequestHandler = (request, _response, next) => {
-    if (request.method === 'GET' || request.method === 'HEAD') refreshPaymentAvailability(db, now);
+  const refreshOnRead: RequestHandler = async (request, _response, next) => {
+    if (request.method === 'GET' || request.method === 'HEAD') await refreshPaymentAvailability(db, now);
     next();
   };
   app.use('/api/events', requireUser, refreshOnRead, events);

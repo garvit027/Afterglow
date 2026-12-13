@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { hashPassword } from '../src/auth.ts';
-import { ADMIN_EMAIL, ADMIN_PASSWORD, diskDatabase, EVENT_INPUT, fixture } from './support.ts';
+import { importSqlite } from '../src/import-sqlite.ts';
+import { ADMIN_EMAIL, ADMIN_PASSWORD, sqliteFixturePath, testDatabase, testSchema, EVENT_INPUT, fixture } from './support.ts';
 
 test('protects catalog routes and restricts inventory changes to administrators', async (t) => {
   const { api, register } = await fixture(t);
@@ -26,8 +27,8 @@ test('protects catalog routes and restricts inventory changes to administrators'
 });
 
 test('creates a persistent event and normalizes calendar, code, and money fields', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { api, login } = await fixture(t, { databasePath });
+  const schema = testSchema(t);
+  const { api, login } = await fixture(t, { schema });
   const admin = (await login()).body.token;
   const result = await api('/events', {
     method: 'POST',
@@ -44,7 +45,7 @@ test('creates a persistent event and normalizes calendar, code, and money fields
     dateTime: '2030-06-10T14:00:00.000Z',
   });
 
-  const second = await fixture(t, { databasePath });
+  const second = await fixture(t, { schema });
   const readBack = await second.api(`/events/${result.body.event.id}`, { token: admin });
   assert.equal(readBack.status, 200);
   assert.deepEqual(readBack.body, result.body);
@@ -249,9 +250,10 @@ test('keeps ticket inventory independent for two showtimes of the same movie', a
   assert.deepEqual((await api('/bookings/me', { token: guest })).body.bookings[0].event, matinee);
 });
 
-test('migrates a preexisting database without replacing events or booking history', async (t) => {
-  const databasePath = diskDatabase(t);
-  const legacy = new DatabaseSync(databasePath);
+test('imports a preexisting SQLite database without replacing events or booking history', async (t) => {
+  const schema = testSchema(t);
+  const sourcePath = sqliteFixturePath(t);
+  const legacy = new DatabaseSync(sourcePath);
   try {
     legacy.exec(`
       PRAGMA foreign_keys = ON;
@@ -283,9 +285,12 @@ test('migrates a preexisting database without replacing events or booking histor
     legacy.close();
   }
 
-  const first = await fixture(t, { databasePath });
+  const db = await testDatabase(t, schema);
+  assert.deepEqual(await importSqlite(db, sourcePath), { users: 1, events: 1, bookings: 1 });
+  await assert.rejects(importSqlite(db, sourcePath), /empty Afterglow PostgreSQL database/);
+  const first = await fixture(t, { schema });
   const token = (await first.login()).body.token;
-  const reopened = await fixture(t, { databasePath });
+  const reopened = await fixture(t, { schema });
   const result = await reopened.api('/bookings/me', { token });
   assert.equal(result.status, 200);
   const [booking] = result.body.bookings;
@@ -294,5 +299,4 @@ test('migrates a preexisting database without replacing events or booking histor
   assert.equal(booking.event.id, 'legacy-show');
   assert.equal(booking.event.kind, 'live');
   assert.equal(booking.event.seatsAvailable, 10);
-  assert.deepEqual(reopened.db.prepare('PRAGMA foreign_key_check').all(), []);
 });

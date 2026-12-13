@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import jwt from 'jsonwebtoken';
-import { diskDatabase, fixture, GUEST_PASSWORD, TEST_SECRET } from './support.ts';
-import { openDatabase } from '../src/database.ts';
+import { testSchema, testDatabase, fixture, GUEST_PASSWORD, TEST_SECRET } from './support.ts';
 
 test('registers a normalized user, hashes passwords, and never accepts a public role', async (t) => {
   const { api, db } = await fixture(t);
@@ -20,7 +19,7 @@ test('registers a normalized user, hashes passwords, and never accepts a public 
   });
   assert.equal(typeof response.body.token, 'string');
   assert.equal((jwt.verify(response.body.token, TEST_SECRET) as jwt.JwtPayload).sub, response.body.user.id);
-  const stored = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(response.body.user.id);
+  const { rows: [stored] } = await db.query('SELECT password_hash FROM users WHERE id = $1', [response.body.user.id]);
   assert.ok(stored?.password_hash);
   assert.notEqual(stored.password_hash, GUEST_PASSWORD);
 });
@@ -83,16 +82,13 @@ test('health is public and protected routes reject invalid, expired, and missing
   assert.deepEqual(response.body, { user: body.user });
 });
 
-test('stores registered accounts in a persistent SQLite file', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { register } = await fixture(t, { databasePath });
+test('stores registered accounts across PostgreSQL connections', async (t) => {
+  const schema = testSchema(t);
+  const { register } = await fixture(t, { schema });
   const response = await register();
   assert.equal(response.status, 201);
 
-  const reopened = openDatabase(databasePath);
-  try {
-    assert.equal(reopened.prepare('SELECT email FROM users WHERE id = ?').get(response.body.user.id)?.email, 'guest@example.com');
-  } finally {
-    reopened.close();
-  }
+  const reopened = await testDatabase(t, schema);
+  const { rows: [saved] } = await reopened.query('SELECT email FROM users WHERE id = $1', [response.body.user.id]);
+  assert.equal(saved?.email, 'guest@example.com');
 });

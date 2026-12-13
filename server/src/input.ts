@@ -8,6 +8,7 @@ export function objectInput(value: unknown): Record<string, unknown> {
 }
 
 export function textInput(value: unknown, label: string, max: number) {
+  if (typeof value === 'string' && value.includes('\0')) invalid(`${label} contains an invalid character.`);
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
     invalid(`${label} must contain 1 to ${max} characters.`);
   }

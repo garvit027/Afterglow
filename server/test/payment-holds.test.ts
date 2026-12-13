@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import { diskDatabase, EVENT_INPUT, fixture } from './support.ts';
+import { testSchema, EVENT_INPUT, fixture } from './support.ts';
 
 async function setup(
   t: TestContext,
@@ -9,8 +9,8 @@ async function setup(
   ticketPrice = 20,
   dateTime = EVENT_INPUT.dateTime,
 ) {
-  const databasePath = diskDatabase(t);
-  const system = await fixture(t, { databasePath });
+  const schema = testSchema(t);
+  const system = await fixture(t, { schema });
   const admin = (await system.login()).body.token;
   const guest = (await system.register()).body.token;
   const event = (await system.api('/events', {
@@ -26,7 +26,7 @@ async function setup(
     system.api(`/payment-holds/${id}${action ? `/${action}` : ''}`, { method: action ? 'POST' : 'GET', token, body });
   const current = async () => (await system.api(path, { token: guest })).body.event;
   const list = async () => (await system.api('/bookings/me', { token: guest })).body.bookings;
-  return { ...system, databasePath, admin, guest, event, path, selection, quote, hold, payment, current, list };
+  return { ...system, schema, admin, guest, event, path, selection, quote, hold, payment, current, list };
 }
 
 test('escrows the exact seats for payment, scopes reads, and prevents duplicate active holds', async (t) => {
@@ -54,8 +54,8 @@ test('escrows the exact seats for payment, scopes reads, and prevents duplicate 
   assert.equal((await api(`${path}/book`, { method: 'POST', token: guest, body: { quoteId: first.id } })).body.error.code, 'PAYMENT_REQUIRED');
 });
 
-test('confirms once across SQLite connections, persists payment metadata, and restores booked seats on booking cancellation', async (t) => {
-  const { api, databasePath, guest, quote, hold, payment, list, current, path } = await setup(t);
+test('confirms once across PostgreSQL connections, persists payment metadata, and restores booked seats on booking cancellation', async (t) => {
+  const { api, schema, guest, quote, hold, payment, list, current, path } = await setup(t);
   const quoted = await quote();
   const held = await hold(quoted.id);
   assert.equal(held.status, 201);
@@ -68,7 +68,7 @@ test('confirms once across SQLite connections, persists payment metadata, and re
   });
   assert.deepEqual((await payment(id, 'order', { method: 'upi' })).body.order, order);
   assert.equal((await payment(id, 'order', { method: 'card' })).body.error.code, 'PAYMENT_METHOD_CHANGED');
-  const reopened = await fixture(t, { databasePath });
+  const reopened = await fixture(t, { schema });
   const responses = await Promise.all([
     payment(id, 'confirm', confirmation),
     reopened.api(`/payment-holds/${id}/confirm`, { method: 'POST', token: guest, body: confirmation }),
@@ -164,13 +164,13 @@ test('zero-price holds confirm directly and expire at event start when it is soo
   assert.equal(booked.body.booking.payment, undefined);
 });
 
-test('releases an active legacy hold and prevents simulator confirmation after reopening SQLite', async (t) => {
-  const { db, databasePath, guest, path, quote, hold } = await setup(t);
+test('releases an active legacy hold and prevents simulator confirmation from another connection', async (t) => {
+  const { db, schema, guest, path, quote, hold } = await setup(t);
   const created = await hold((await quote()).id);
   const id = created.body.hold.id;
-  db.prepare("UPDATE payment_holds SET provider = 'razorpay', method = 'upi', order_id = 'order_Previous' WHERE id = ?").run(id);
+  await db.query("UPDATE payment_holds SET provider = 'razorpay', method = 'upi', order_id = 'order_Previous' WHERE id = $1", [id]);
 
-  const reopened = await fixture(t, { databasePath });
+  const reopened = await fixture(t, { schema });
   const confirm = await reopened.api(`/payment-holds/${id}/confirm`, {
     method: 'POST', token: guest, body: { method: 'upi', outcome: 'success' },
   });
@@ -193,11 +193,11 @@ test('returns the original payment reference and amount for a confirmed legacy b
   assert.equal((await payment(id, 'order', { method: 'card' })).status, 200);
   const complete = await payment(id, 'confirm', { method: 'card', outcome: 'success' });
   assert.equal(complete.status, 200);
-  db.prepare(`
+  await db.query(`
     UPDATE payment_holds
     SET provider = 'razorpay', order_id = 'order_Previous', payment_reference = 'pay_Previous'
-    WHERE id = ?
-  `).run(id);
+    WHERE id = $1
+  `, [id]);
 
   const receipt = {
     provider: 'legacy', method: 'card', amountMinor: 170_000, currency: 'INR', reference: 'pay_Previous',

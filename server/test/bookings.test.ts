@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import { diskDatabase, EVENT_INPUT, fixture, NOW } from './support.ts';
+import { testSchema, EVENT_INPUT, fixture, NOW, rejectWrites } from './support.ts';
 
-async function bookingFixture(t: TestContext, options?: { databasePath: string; seatsAvailable?: number }) {
+async function bookingFixture(t: TestContext, options?: { schema: string; seatsAvailable?: number }) {
   const system = await fixture(t, options);
   const { api, login, register } = system;
   const admin = (await login()).body.token;
@@ -36,8 +36,8 @@ test('requires a token for booking, cancellation, and personal booking history',
 });
 
 test('records price and time at purchase, decrements inventory, and persists booking history', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { api, admin, guest, event, eventPath, book } = await bookingFixture(t, { databasePath });
+  const schema = testSchema(t);
+  const { api, admin, guest, event, eventPath, book } = await bookingFixture(t, { schema });
   const result = await book(3);
   assert.equal(result.status, 201);
   assert.deepEqual(result.body.booking, {
@@ -53,7 +53,7 @@ test('records price and time at purchase, decrements inventory, and persists boo
 
   assert.equal((await api(eventPath, { token: admin, method: 'PUT', body: { ticketPrice: 60 } })).status, 200);
 
-  const reopened = await fixture(t, { databasePath });
+  const reopened = await fixture(t, { schema });
   const history = await reopened.api('/bookings/me', { token: guest });
   assert.equal(history.status, 200);
   assert.equal(history.body.bookings.length, 1);
@@ -87,9 +87,9 @@ test('rejects invalid counts, over-capacity requests, and missing or started eve
 });
 
 test('does not oversell when competing clients book through separate connections', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { api, guest, eventPath, book } = await bookingFixture(t, { databasePath, seatsAvailable: 1 });
-  const other = await fixture(t, { databasePath });
+  const schema = testSchema(t);
+  const { api, guest, eventPath, book } = await bookingFixture(t, { schema, seatsAvailable: 1 });
+  const other = await fixture(t, { schema });
   const anotherGuest = (await other.register('other@example.com')).body.token;
 
   const results = await Promise.all([
@@ -109,12 +109,7 @@ test('does not oversell when competing clients book through separate connections
 
 test('rolls back inventory when recording a booking fails', async (t) => {
   const { api, db, guest, event, eventPath, book } = await bookingFixture(t);
-  db.exec(`
-    CREATE TRIGGER fail_booking_insert BEFORE INSERT ON bookings
-    BEGIN
-      SELECT RAISE(ABORT, 'Injected storage failure');
-    END;
-  `);
+  await rejectWrites(db, 'bookings', 'INSERT');
   const errors = t.mock.method(console, 'error', () => {});
   const result = await book(2);
   assert.equal(result.status, 500);

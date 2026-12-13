@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Database, Queryable } from './database.ts';
 import { writeTransaction } from './database.ts';
 import { ApiError } from './errors.ts';
 import type { EventRow } from './events.ts';
@@ -28,47 +28,52 @@ export type HoldRow = {
 
 type HoldToRelease = Pick<HoldRow, 'id' | 'event_id' | 'tickets' | 'seat_allocation'>;
 
-export function releasePaymentHold(db: DatabaseSync, hold: HoldToRelease, status: 'expired' | 'cancelled' | 'failed') {
-  const changed = db.prepare("UPDATE payment_holds SET status = ? WHERE id = ? AND status = 'held'").run(status, hold.id);
-  if (!changed.changes) return;
-  const event = db.prepare('SELECT * FROM events WHERE id = ?').get(hold.event_id) as EventRow;
-  releaseLayout(db, event, { holdId: hold.id }, hold.tickets, hold.seat_allocation);
-  db.prepare('UPDATE events SET seats_available = seats_available + ? WHERE id = ?').run(hold.tickets, hold.event_id);
+export async function releasePaymentHold(db: Queryable, hold: HoldToRelease, status: 'expired' | 'cancelled' | 'failed') {
+  const changed = await db.query("UPDATE payment_holds SET status = $1 WHERE id = $2 AND status = 'held'", [status, hold.id]);
+  if (!changed.rowCount) return;
+  const { rows: [event] } = await db.query<EventRow>('SELECT * FROM events WHERE id = $1', [hold.event_id]);
+  await releaseLayout(db, event, { holdId: hold.id }, hold.tickets, hold.seat_allocation);
+  await db.query('UPDATE events SET seats_available = seats_available + $1 WHERE id = $2', [hold.tickets, hold.event_id]);
 }
 
-function releaseUnavailableStock(db: DatabaseSync, timestamp: string) {
-  const unavailable = db.prepare(`
+async function releaseUnavailableStock(db: Queryable, timestamp: string) {
+  const { rows: unavailable } = await db.query<HoldToRelease & { next_status: 'expired' | 'cancelled' }>(`
     SELECT id, event_id, tickets, seat_allocation, 'expired' AS next_status
-    FROM payment_holds WHERE status = 'held' AND expires_at <= ?
+    FROM payment_holds WHERE status = 'held' AND expires_at <= $1
     UNION ALL
     SELECT id, event_id, tickets, seat_allocation, 'cancelled' AS next_status
-    FROM payment_holds WHERE status = 'held' AND provider = 'razorpay' AND expires_at > ?
-  `).all(timestamp, timestamp) as (HoldToRelease & { next_status: 'expired' | 'cancelled' })[];
-  for (const hold of unavailable) releasePaymentHold(db, hold, hold.next_status);
+    FROM payment_holds WHERE status = 'held' AND provider = 'razorpay' AND expires_at > $1
+  `, [timestamp]);
+  for (const hold of unavailable) await releasePaymentHold(db, hold, hold.next_status);
 }
 
-export function refreshPaymentAvailability(db: DatabaseSync, now: () => Date) {
-  const unavailable = db.prepare(`
-    SELECT 1 FROM payment_holds WHERE status = 'held' AND expires_at <= ?
+export async function refreshPaymentAvailability(db: Database, now: () => Date) {
+  const { rows } = await db.query(`
+    SELECT 1 FROM payment_holds WHERE status = 'held' AND expires_at <= $1
     UNION ALL
     SELECT 1 FROM payment_holds WHERE status = 'held' AND provider = 'razorpay'
     LIMIT 1
-  `).get(now().toISOString());
-  if (unavailable) writeTransaction(db, () => releaseUnavailableStock(db, now().toISOString()));
+  `, [now().toISOString()]);
+  if (rows.length) await writeTransaction(db, (tx) => releaseUnavailableStock(tx, now().toISOString()));
 }
 
-export function writeInventory<T>(db: DatabaseSync, now: () => Date, update: (current: Date, timestamp: string) => T): T {
-  refreshPaymentAvailability(db, now);
-  return writeTransaction(db, () => {
+export async function writeInventory<T>(
+  db: Database,
+  now: () => Date,
+  update: (tx: Queryable, current: Date, timestamp: string) => Promise<T>,
+): Promise<T> {
+  await refreshPaymentAvailability(db, now);
+  return writeTransaction(db, async (tx) => {
     const current = now();
     const timestamp = current.toISOString();
-    releaseUnavailableStock(db, timestamp);
-    return update(current, timestamp);
+    await releaseUnavailableStock(tx, timestamp);
+    return update(tx, current, timestamp);
   });
 }
 
-export function requireNoEventHolds(db: DatabaseSync, eventId: string) {
-  if (db.prepare("SELECT 1 FROM payment_holds WHERE event_id = ? AND status = 'held' LIMIT 1").get(eventId)) {
+export async function requireNoEventHolds(db: Queryable, eventId: string) {
+  const { rows } = await db.query("SELECT 1 FROM payment_holds WHERE event_id = $1 AND status = 'held' LIMIT 1", [eventId]);
+  if (rows.length) {
     throw new ApiError(409, 'HOLD_IN_USE', 'Wait for active payment holds to finish before changing this listing.');
   }
 }

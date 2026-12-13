@@ -1,9 +1,9 @@
 import { randomUUID, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import type { Queryable } from './database.ts';
 import { ApiError, invalid, isUniqueViolation } from './errors.ts';
 import { objectInput, textInput } from './input.ts';
 
@@ -44,10 +44,12 @@ export function passwordInput(value: unknown) {
   return value;
 }
 
-export function insertUser(db: DatabaseSync, user: User, passwordHash: string) {
+export async function insertUser(db: Queryable, user: User, passwordHash: string) {
   try {
-    db.prepare('INSERT INTO users (id, name, email, role, password_hash) VALUES (?, ?, ?, ?, ?)')
-      .run(user.id, user.name, user.email, user.role, passwordHash);
+    await db.query(
+      'INSERT INTO users (id, name, email, role, password_hash) VALUES ($1, $2, $3, $4, $5)',
+      [user.id, user.name, user.email, user.role, passwordHash],
+    );
   } catch (error) {
     if (isUniqueViolation(error)) throw new ApiError(409, 'EMAIL_IN_USE', 'That email is already registered.');
     throw error;
@@ -65,8 +67,8 @@ export function issueSession(user: User, secret: string) {
   };
 }
 
-export function authenticate(db: DatabaseSync, secret: string): RequestHandler {
-  return (request, response, next) => {
+export function authenticate(db: Queryable, secret: string): RequestHandler {
+  return async (request, response, next) => {
     const token = request.get('authorization')?.match(/^Bearer ([^\s]+)$/i)?.[1];
     let subject: string | undefined;
     if (token) {
@@ -75,18 +77,22 @@ export function authenticate(db: DatabaseSync, secret: string): RequestHandler {
           algorithms: [TOKEN_OPTIONS.algorithm],
           issuer: TOKEN_OPTIONS.issuer,
         });
-        if (typeof claims === 'object' && typeof claims.exp === 'number') subject = claims.sub;
+        if (typeof claims === 'object' && typeof claims.exp === 'number' && typeof claims.sub === 'string') {
+          subject = claims.sub;
+        }
       } catch {
         // Invalid and expired tokens receive the same response as missing tokens.
       }
     }
 
-    const user = subject && db.prepare('SELECT * FROM users WHERE id = ?').get(subject) as UserRow | undefined;
+    const [user] = subject
+      ? (await db.query<User>('SELECT id, name, email, role FROM users WHERE id = $1', [subject])).rows
+      : [];
     if (!user) {
       response.set('WWW-Authenticate', 'Bearer');
       throw new ApiError(401, 'AUTH_REQUIRED', 'Sign in to continue.');
     }
-    response.locals.user = publicUser(user);
+    response.locals.user = user;
     next();
   };
 }
@@ -96,7 +102,7 @@ export function adminOnly<Params>(_request: Request<Params>, response: Response,
   next();
 }
 
-export function authRoutes(db: DatabaseSync, secret: string) {
+export function authRoutes(db: Queryable, secret: string) {
   const router = Router();
 
   router.post('/register', async (request, response) => {
@@ -105,7 +111,7 @@ export function authRoutes(db: DatabaseSync, secret: string) {
     const email = emailInput(body.email);
     const hash = await hashPassword(passwordInput(body.password));
     const user: User = { id: randomUUID(), name, email, role: 'user' };
-    insertUser(db, user, hash);
+    await insertUser(db, user, hash);
     response.status(201).json(issueSession(user, secret));
   });
 
@@ -113,7 +119,10 @@ export function authRoutes(db: DatabaseSync, secret: string) {
     const body = objectInput(request.body);
     const email = emailInput(body.email);
     const password = passwordInput(body.password);
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined;
+    const { rows: [user] } = await db.query<UserRow>(
+      'SELECT id, name, email, role, password_hash FROM users WHERE lower(email) = $1',
+      [email],
+    );
     const hash = user?.password_hash;
     const passwordEnabled = hash !== undefined && hash !== OAUTH_ONLY_PASSWORD;
 

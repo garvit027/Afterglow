@@ -1,6 +1,6 @@
 # Architecture and acceptance criteria
 
-Afterglow is a React single-page application backed by an Express REST API. The browser handles discovery, booking forms, and event management. The API authorizes requests, validates input, and applies inventory changes to SQLite. The local database stores accounts, events, and booking history across restarts.
+Afterglow is a React single-page application backed by an Express REST API. The browser handles discovery, booking forms, and event management. The API authorizes requests, validates input, and applies inventory changes to PostgreSQL using a connection pool. The database stores accounts, events, and booking history across app restarts.
 
 ## Identity and access
 
@@ -19,7 +19,7 @@ An event has a generated ID, a unique event code, a name, a venue, a category, a
 
 The event row represents one bookable occurrence. A live event and a movie screening share inventory and cancellation rules. A movie screening can carry its runtime and a `titleCode` shared by its other showtimes. The movie catalog groups by this code while keeping each showtime's venue, price, and availability independent. Rows from earlier versions receive the `live` kind during database initialization.
 
-The cinema watchlist uses a typed catalog of credited studio imagery, cast details, and official video IDs, with saved film IDs stored locally in the browser. Film details open on a still. A Watch action loads the privacy-enhanced YouTube player and closing the preview removes it. Each film includes direct source links for when external media is unavailable. Bookable showtimes and seat counts come from SQLite.
+The cinema watchlist uses a typed catalog of credited studio imagery, cast details, and official video IDs, with saved film IDs stored locally in the browser. Film details open on a still. A Watch action loads the privacy-enhanced YouTube player and closing the preview removes it. Each film includes direct source links for when external media is unavailable. Bookable showtimes and seat counts come from PostgreSQL.
 
 Discovery shows events that start in the future, ordered by start time. Sold-out events remain visible so users can see why booking is unavailable. Search combines supplied filters, with case-insensitive text matching and inclusive date and price bounds. The API interprets date-only bounds in UTC. The form sends the start or end of the selected day in the viewer's time zone as an explicit instant. Administrators can include past events in the management view.
 
@@ -27,11 +27,11 @@ Event deletion removes the event from discovery and prevents new bookings. Exist
 
 ## Inventory and booking
 
-1. Booking requires a positive whole ticket count. The API checks the event start and current availability under a SQLite writer lock. Direct reservations subtract the requested seats and write the booking together. Payment checkout sets aside stock first and confirms it after verification.
+1. Booking requires a positive whole ticket count. The API checks the event start and current availability under a PostgreSQL transaction lock. Direct reservations subtract the requested seats and write the booking together. Payment checkout sets aside stock first and confirms it after verification.
 2. Each booking records its owner, event, ticket count, total price, timestamp, and status. Money calculations use integer cents, and the recorded total is preserved when the event price changes.
 3. Cancellation requires a confirmed booking owned by the caller and an event that still starts in the future. One transaction marks the booking cancelled and restores exactly its ticket count. A second attempt leaves the booking and inventory unchanged.
 4. The administrator's **Add seats** action increments current availability. Setting availability through an event update assigns a new current count. The API caps the sum of available, held, and confirmed seats at one million, leaving room for every eligible release.
-5. SQLite enforces event-code uniqueness and foreign keys. Inventory writes acquire the SQLite writer lock with `BEGIN IMMEDIATE` before reading availability, so competing requests cannot reserve the same seats. The browser updates availability from the API response and displays a recoverable error when a request is rejected.
+5. PostgreSQL enforces event-code uniqueness and foreign keys. Inventory writes acquire a transaction-scoped advisory lock for the app schema before reading availability, so competing requests across API processes cannot reserve the same seats. Layout reads use a repeatable-read snapshot. The browser updates availability from the API response and displays a recoverable error when a request is rejected.
 
 ### Venue sections and cinema seats
 
@@ -47,7 +47,7 @@ Administrators can add seats or set available inventory. Cinema inventory stores
 
 After choosing tickets, the browser requests a checkout quote. The API computes the total in cents and returns the exact selection with a snapshot of the event. The quote belongs to the signed-in account and the individual event or showtime. The review window lasts up to five minutes and ends at the event start if it comes sooner. Quoting leaves inventory available.
 
-Starting payment sends the quote ID. The API checks the quote owner, event, deadline, selection, and total under the SQLite writer lock. Changes to the name, venue, start time, listing type, price, or availability require a fresh review. A successful start reserves the exact capacity and creates a separate, persistent hold. Its deadline is five minutes after starting payment or the event start, whichever comes first. The same quote always returns the same hold, and a customer can have one active hold per event.
+Starting payment sends the quote ID. The API checks the quote owner, event, deadline, selection, and total within the locked inventory transaction. Changes to the name, venue, start time, listing type, price, or availability require a fresh review. A successful start reserves the exact capacity and creates a separate, persistent hold. Its deadline is five minutes after starting payment or the event start, whichever comes first. The same quote always returns the same hold, and a customer can have one active hold per event.
 
 ### Test payment and hold recovery
 
@@ -75,7 +75,7 @@ Starting payment sends the quote ID. The API checks the quote owner, event, dead
 - Choosing a valid ticket quantity displays the expected total, confirms the booking, reduces availability, and adds the booking to **My Bookings**.
 - Zero, fractional, excessive, and invalid ticket counts fail without changing inventory. Booking an event at or after its start also fails.
 - An eligible booking can be cancelled once. Cancelled bookings remain in the history and release their seats. Another user's cancellation attempt and an attempt after the start leave both records unchanged.
-- Pricing remains stable for recorded bookings. Concurrent requests and reopening the SQLite file are covered by backend tests.
+- Pricing remains stable for recorded bookings. Backend tests cover concurrent requests across PostgreSQL connections and importing an earlier SQLite database.
 - Checkout shows an authoritative total before the customer confirms. Expired quotes, price changes, and unavailable seats cannot create a booking. Replaying a successful confirmation returns the same booking and leaves inventory unchanged.
 - A payment hold reserves exact inventory for five minutes or until the event starts. Other customers cannot claim it during that window. The hold releases on decline, cancellation, or expiry. UPI and card test approvals confirm the reservation and preserve the payment reference.
 - A customer can reserve in an available live section at the displayed tier price or select distinct available seats on a cinema map. Confirmation and **My Bookings** show the reserved section or seats.

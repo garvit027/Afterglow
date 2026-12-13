@@ -6,9 +6,8 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { googleOAuthSettings } from '../src/config.ts';
-import { openDatabase } from '../src/database.ts';
 import { createGoogleOAuth } from '../src/google-oauth.ts';
-import { NOW, TEST_SECRET } from './support.ts';
+import { NOW, TEST_SECRET, testDatabase } from './support.ts';
 
 const browserOrigin = 'http://127.0.0.1:5173';
 const signIn = '/api/auth/oauth/google';
@@ -44,7 +43,7 @@ async function oauthFixture(t: TestContext, enabled = true) {
       return { ...claims, nonce };
     },
   };
-  const db = openDatabase(':memory:');
+  const db = await testDatabase(t);
   const app = createApp({ db, jwtSecret: TEST_SECRET, now: () => new Date(timestamp), oauthProviders: enabled ? [provider] : [] });
   const server = createServer(app).listen(0, '127.0.0.1');
   t.after(async () => {
@@ -52,7 +51,6 @@ async function oauthFixture(t: TestContext, enabled = true) {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-    db.close();
   });
   await once(server, 'listening');
   const address = server.address();
@@ -141,17 +139,25 @@ test('creates a customer account and exchanges a browser grant once without putt
   assert.deepEqual(await (await client.request('/api/auth/providers')).json(), { providers: [{ id: 'google', name: 'Google' }] });
   const attempt = await client.begin();
   assert.ok(attempt.state && attempt.challenge && !attempt.flowCookie.includes(attempt.state));
-  const response = await client.callbackRequest(attempt.state, attempt.flowCookie);
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get('location'), '/#oauth');
+  const callbacks = await Promise.all([
+    client.callbackRequest(attempt.state, attempt.flowCookie),
+    client.callbackRequest(attempt.state, attempt.flowCookie),
+  ]);
+  assert.deepEqual(callbacks.map((response) => response.status), [302, 302]);
+  assert.deepEqual(callbacks.map((response) => response.headers.get('location')).sort(), ['/#oauth', '/#oauth?error=failed']);
+  assert.equal(client.redemptionCount, 1);
+  const response = callbacks.find((reply) => reply.headers.get('location') === '/#oauth');
+  assert.ok(response);
   assert.equal(createHash('sha256').update(client.redeemedVerifier ?? '').digest('base64url'), attempt.challenge);
   const grant = cookie(response, 'afterglow_oauth_exchange');
   assert.ok(grant);
   assert.equal((await client.sessionRequest()).status, 401);
   assert.equal((await client.sessionRequest(grant, 'https://different.example')).status, 403);
 
-  const session = await client.sessionRequest(grant);
-  assert.equal(session.status, 200);
+  const exchanges = await Promise.all([client.sessionRequest(grant), client.sessionRequest(grant)]);
+  assert.deepEqual(exchanges.map(({ status }) => status).sort(), [200, 401]);
+  const session = exchanges.find(({ status }) => status === 200);
+  assert.ok(session);
   const { user, token } = await session.json();
   assert.equal(user.email, 'aditi@example.com');
   assert.equal(user.role, 'user');
@@ -178,7 +184,8 @@ test('validates cookie binding, state, deadlines, and the provider identity nonc
   const second = await client.begin();
   client.invalidateNonce();
   assert.equal((await client.callbackRequest(second.state, second.flowCookie)).headers.get('location'), '/#oauth?error=failed');
-  assert.equal(client.db.prepare('SELECT count(*) AS total FROM users').get()?.total, 0);
+  const { rows: [users] } = await client.db.query<{ total: number }>('SELECT count(*)::int AS total FROM users');
+  assert.equal(users.total, 0);
 
   const third = await client.begin();
   const response = await client.callbackRequest(third.state, third.flowCookie);

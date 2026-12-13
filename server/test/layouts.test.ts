@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import { diskDatabase, EVENT_INPUT, fixture } from './support.ts';
-import type { openDatabase } from '../src/database.ts';
+import { testSchema, EVENT_INPUT, fixture, rejectWrites } from './support.ts';
+import type { Queryable } from '../src/database.ts';
 
 type MovieSeat = { id: string; label: string; number: number; available: boolean; recommended?: boolean };
 type MoviePage = { kind: 'movie'; page: number; pageCount: number; ticketPrice: number; rows: { label: string; seats: MovieSeat[] }[] };
 type LiveSection = { id: string; name: string; seatsAvailable: number; ticketPrice: number };
 
-async function setup(t: TestContext, kind: 'live' | 'movie', seatsAvailable = 12, databasePath?: string) {
-  const system = await fixture(t, { databasePath });
+async function setup(t: TestContext, kind: 'live' | 'movie', seatsAvailable = 12, schema?: string) {
+  const system = await fixture(t, { schema });
   const admin = (await system.login()).body.token;
   const guest = (await system.register()).body.token;
   const created = await system.api('/events', {
@@ -87,9 +87,9 @@ test('pages large movie layouts with stable numbered IDs and requires a valid pa
 });
 
 test('two accounts cannot reserve the same movie seat, and cancelling reopens that seat', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { path, guest, book, layout, cancel } = await setup(t, 'movie', 12, databasePath);
-  const other = await fixture(t, { databasePath });
+  const schema = testSchema(t);
+  const { path, guest, book, layout, cancel } = await setup(t, 'movie', 12, schema);
+  const other = await fixture(t, { schema });
   const anotherGuest = (await other.register('another@example.com')).body.token;
   const contender = (seatId: string) => other.api(`${path}/book`, {
     method: 'POST', token: anotherGuest, body: { tickets: 1, seatIds: [seatId] },
@@ -133,12 +133,12 @@ test('rejects mismatched selections and duplicate or invalid seats without inven
 });
 
 test('admin resizing changes open capacity without displacing a reserved high-numbered seat', async (t) => {
-  const databasePath = diskDatabase(t);
-  const { path, guest, book, cancel, setSeats, addSeats } = await setup(t, 'movie', 12, databasePath);
+  const schema = testSchema(t);
+  const { path, guest, book, cancel, setSeats, addSeats } = await setup(t, 'movie', 12, schema);
   const reserved = await book({ tickets: 1, seatIds: ['B2'] });
   assert.equal(reserved.status, 201);
   assert.equal((await setSeats(1)).status, 200);
-  const reopened = await fixture(t, { databasePath });
+  const reopened = await fixture(t, { schema });
   const read = async () => (await reopened.api(`${path}/layout`, { token: guest })).body.layout;
   assert.equal(freeSeats(await read()).length, 1);
   assert.equal(movieSeats(await read()).find((seat) => seat.id === 'B2')?.available, false);
@@ -162,12 +162,12 @@ test('legacy unassigned movie tickets retain capacity and free seats when cancel
   assert.equal((await api(path, { token: guest })).body.event.seatsAvailable, 11);
 });
 
-function insertLegacyBooking(db: ReturnType<typeof openDatabase>, id: string, eventId: string, userId: string) {
-  db.prepare('UPDATE events SET seats_available = seats_available - 3 WHERE id = ?').run(eventId);
-  db.prepare(`
+async function insertLegacyBooking(db: Queryable, id: string, eventId: string, userId: string) {
+  await db.query('UPDATE events SET seats_available = seats_available - 3 WHERE id = $1', [eventId]);
+  await db.query(`
     INSERT INTO bookings (id, user_id, event_id, tickets, total_price_cents, booked_at, status)
-    VALUES (?, ?, ?, 3, 6000, '2030-06-01T12:00:00.000Z', 'confirmed')
-  `).run(id, userId, eventId);
+    VALUES ($1, $2, $3, 3, 6000, '2030-06-01T12:00:00.000Z', 'confirmed')
+  `, [id, userId, eventId]);
 }
 
 test('quantity-only bookings keep their response shape and restore the same layout inventory', async (t) => {
@@ -200,7 +200,7 @@ test('cancels an old booking before the movie layout has been initialized', asyn
   const { db, api, guest, event, cancel, layout } = await setup(t, 'movie');
   const legacyId = 'uninitialized-booking';
   const owner = (await api('/auth/me', { token: guest })).body.user.id;
-  insertLegacyBooking(db, legacyId, event.id, owner);
+  await insertLegacyBooking(db, legacyId, event.id, owner);
 
   const result = await cancel(legacyId);
   assert.equal(result.status, 200);
@@ -220,16 +220,11 @@ test('adds cinema seats to an empty map and creates another bounded page when ne
 
 test('a failed booking write rolls back the numbered seat claim', async (t) => {
   const { db, book, layout } = await setup(t, 'movie');
-  db.exec(`
-    CREATE TRIGGER fail_assigned_booking BEFORE INSERT ON bookings
-    BEGIN
-      SELECT RAISE(ABORT, 'Injected assignment write failure');
-    END;
-  `);
+  const restoreWrites = await rejectWrites(db, 'bookings', 'INSERT');
   t.mock.method(console, 'error', () => {});
   assert.equal((await book({ tickets: 1, seatIds: ['A1'] })).status, 500);
   assert.equal(freeSeats(await layout()).length, 12);
-  db.exec('DROP TRIGGER fail_assigned_booking');
+  await restoreWrites();
   assert.equal((await book({ tickets: 1, seatIds: ['A1'] })).status, 201);
 });
 

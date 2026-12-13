@@ -6,7 +6,7 @@ Afterglow books **live events and movie screenings**. Guests can compare listing
 
 The trailer player loads from YouTube on request. Each preview includes a direct link to the official upload and a link to the film site for visitors whose browser blocks embedded media. [Marvel Entertainment](https://www.youtube.com/watch?v=Wb8Tq_HD4E8) · [Warner Bros.](https://www.youtube.com/watch?v=uJqaGLmZpGo) · [World of Ramayana](https://www.youtube.com/watch?v=1zip1rNaNYs) · [Red Chillies Entertainment](https://www.youtube.com/watch?v=Uu2QK9Z9X5E)
 
-The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and file-backed SQLite on the backend. Each booking records its confirmed total and selected section or seat numbers. The API checks availability and records the booking in a single transaction. Cancelling a booking returns its inventory.
+The app uses React, Tailwind CSS, and Vite on the frontend, and TypeScript, Express, and PostgreSQL on the backend. Each booking records its confirmed total and selected section or seat numbers. The API checks availability and records the booking in a single transaction. Cancelling a booking returns its inventory.
 
 ## From discovery to reservation
 
@@ -20,16 +20,21 @@ The demo maps are schematic layouts generated from each listing's inventory. Liv
 
 ## Run locally
 
-You need **Node.js 24 or later** and its bundled npm. Use `nvm use` if you manage Node with nvm.
+You need **Node.js 24 or later**, npm, and a PostgreSQL database. Create an `afterglow` database with `createdb afterglow` or use a hosted PostgreSQL connection URL. The API creates its tables on startup.
 
 ```sh
 npm run setup
-node -e 'console.log("JWT_SECRET=" + require("node:crypto").randomBytes(32).toString("hex"))' > server/.env
+cp -n server/.env.example server/.env
+```
+
+In `server/.env`, set `DATABASE_URL` to your connection URL and `JWT_SECRET` to a generated secret. Run `node -p 'require("node:crypto").randomBytes(32).toString("hex")'` to generate one.
+
+```sh
 npm run seed
 npm run dev
 ```
 
-Open [Afterglow](http://127.0.0.1:5173). Vite proxies `/api` to Express on port 3000. The API health check is at [`/api/health`](http://127.0.0.1:3000/api/health). SQLite creates `server/data/afterglow.sqlite` on first use. To start without demo data, skip the seed command.
+Open [Afterglow](http://127.0.0.1:5173). Vite proxies `/api` to Express on port 3000. The API health check is at [`/api/health`](http://127.0.0.1:3000/api/health). To start without demo data, skip the seed command.
 
 The seed command adds six live events and six screenings across three films, dated relative to the day it runs. It also creates the demo accounts below. Run it again on an earlier installation to add the screenings while preserving existing bookings and seat counts. The sign-in dialog includes shortcuts for both accounts.
 
@@ -38,7 +43,15 @@ The seed command adds six live events and six screenings across three films, dat
 | Guest | `guest@afterglow.test` | `AfterglowGuest123!` |
 | Admin | `admin@afterglow.test` | `AfterglowAdmin123!` |
 
-Use the demo credentials only with a local demo database. Public registration always creates a guest account.
+Use the demo credentials with a local demo database. Public registration always creates a guest account. Production seeding creates the event catalog and provisions accounts only when custom credentials are provided.
+
+### Import an existing local database
+
+Point `DATABASE_URL` at an empty PostgreSQL database and run the import before any seed command. The import copies accounts, reservations, and inventory in one transaction and opens the SQLite source read-only. Users can restart any Google sign-in attempt after switching databases.
+
+```sh
+npm --prefix server run import:sqlite -- data/afterglow.sqlite
+```
 
 ### Enable Google sign-in
 
@@ -60,7 +73,7 @@ Afterglow simulates UPI and card payments locally. Choose a method, then simulat
 
 ### Run the services separately
 
-Run `npm --prefix server run dev` and `npm --prefix web run dev` in separate terminals. Use `server/.env` or process environment variables to set `JWT_SECRET`, `DATABASE_PATH`, `HOST`, and `PORT`. Set `API_PROXY_TARGET` for the Vite process when changing the API address.
+Run `npm --prefix server run dev` and `npm --prefix web run dev` in separate terminals. Use `server/.env` or process environment variables to set `JWT_SECRET`, `DATABASE_URL`, `HOST`, and `PORT`. Set `API_PROXY_TARGET` for the Vite process when changing the API address.
 
 ### Build and preview
 
@@ -69,7 +82,16 @@ npm run build
 npm --prefix server start
 ```
 
-Open [the production build](http://127.0.0.1:3000). Express serves the built frontend and the API from the same origin. A deployed instance needs a writable persistent volume for its SQLite database.
+Open [the production build](http://127.0.0.1:3000). Express serves the built frontend and the API from the same origin.
+
+## Deploy on Render and Neon
+
+1. Create a free PostgreSQL project in Neon and copy its connection URL with the supplied TLS options. [Neon plans](https://neon.com/docs/introduction/plans)
+2. Connect this GitHub repository to a **Free Web Service** on Render. Use `main` and leave the root directory at the repository root. The service hosts the website and API together. [Render Web Services](https://render.com/docs/web-services)
+3. Set the build command to `npm_config_include=dev npm run setup && npm run build`, the start command to `npm run seed && npm --prefix server start`, and the health check path to `/api/health`.
+4. Set `NODE_ENV=production`, `HOST=0.0.0.0`, `DATABASE_URL` to your Neon connection URL, and `JWT_SECRET` to a generated secret. Render provides `PORT`. To provision an admin, also set `DEMO_ADMIN_EMAIL` and `DEMO_ADMIN_PASSWORD` to your own values in the service environment.
+
+Render’s free web service sleeps after inactivity, so the first request can be slow. Neon’s free plan has usage limits. [Render free limits](https://render.com/docs/free) · [Neon free limits](https://neon.com/docs/introduction/plans)
 
 ## Assessment links
 
@@ -80,6 +102,8 @@ Open [the production build](http://127.0.0.1:3000). Express serves the built fro
 
 ## Verify
 
+Create a separate PostgreSQL database for verification, such as `createdb afterglow_test`, and set `TEST_DATABASE_URL` to its connection URL in your shell.
+
 ```sh
 npm run check
 npm test
@@ -88,7 +112,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The API tests create temporary SQLite files and cover the booking rules over HTTP. The browser tests start both services on separate ports with a freshly seeded temporary database. To use a locally installed Chromium-family browser, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its executable path.
+The API and browser tests create isolated PostgreSQL schemas. The API tests cover the booking rules over HTTP. The browser tests start both services on separate ports and seed their own schema. To use a locally installed Chromium-family browser, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its executable path.
 
 Git history records failing backend specifications before their corresponding implementations. Run `git log --reverse --format='%h %s'` to see the sequence. The final test report includes the results and coverage from the verified revision.
 
@@ -138,10 +162,10 @@ Git history records failing backend specifications before their corresponding im
 
 ## My AI Usage
 
-OpenAI Codex assisted with the assessment in a primary chat and delegated work sessions for the API, frontend, technical specifications, Google sign-in, and movie screenings. Codex turned the brief into test cases, wrote and revised the implementation, drafted the OpenAPI contract, and drove browser verification. The Git co-author trailers mark AI-assisted commits. The original conversation messages are retained in [`prompts/`](prompts/) with local path and personal information redaction.
+Garvit Juneja supplied the assessment brief, chose the product direction, and requested refinements to the catalog, booking flow, payment simulator, and deployment setup. OpenAI Codex helped turn those requirements into tests, wrote and revised code, migrated persistence to PostgreSQL, drafted the OpenAPI contract, and ran verification. The Git co-author trailers mark AI-assisted commits. The conversation messages are retained in [`prompts/`](prompts/) with local path and personal information redaction.
 
 OpenAI ImageGen generated the live-event and fictional screening artwork shipped with the demo, including the concert and theatre hero images. Codex sourced the film previews from the studios’ public promotional pages and verified official video and image URLs. The chat records include the earlier watchlist art exploration.
 
 ### Workflow reflection
 
-AI made it faster to explore the UI and turn the assessment requirements into test cases. The checkout iterations used tests to pin down what happens when inventory or price changes during review, a confirmation response is lost, or a payment finishes after the hold expires. Browser checks against a real SQLite-backed server also exposed a focus restoration issue that was missed during code inspection. The history and test report make those decisions and results reproducible.
+AI made it faster to explore the UI and turn the assessment requirements into test cases. The checkout iterations used tests to pin down what happens when inventory or price changes during review, a confirmation response is lost, or a payment finishes after the hold expires. The PostgreSQL port reruns those cases against separate database connections to verify that simultaneous reservations still cannot claim the same seat. The history and test report make the results reproducible.

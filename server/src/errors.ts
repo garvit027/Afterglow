@@ -14,5 +14,5 @@ export function invalid(message: string): never {
 }
 
 export function isUniqueViolation(error: unknown) {
-  return error instanceof Error && 'errcode' in error && error.errcode === 2067;
+  return error instanceof Error && 'code' in error && error.code === '23505';
 }

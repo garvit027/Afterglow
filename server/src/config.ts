@@ -1,14 +1,10 @@
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { openDatabase } from './database.ts';
 import type { GoogleOAuthSettings } from './google-oauth.ts';
 
 export function openConfiguredDatabase() {
-  const defaultPath = fileURLToPath(new URL('../data/afterglow.sqlite', import.meta.url));
-  const path = resolve(process.env.DATABASE_PATH || defaultPath);
-  mkdirSync(dirname(path), { recursive: true });
-  return openDatabase(path);
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) throw new Error('Set DATABASE_URL to a PostgreSQL connection URI.');
+  return openDatabase(url, { schema: process.env.DATABASE_SCHEMA?.trim() || undefined });
 }
 
 export function serverSettings() {

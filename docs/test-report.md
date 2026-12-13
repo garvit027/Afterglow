@@ -4,21 +4,21 @@ Verified on December 13, 2026 with Node.js 24.14.1, npm 11.11.0, Playwright 1.64
 
 ## Backend
 
-- `npm test` and `npm run test:coverage` passed 59 backend tests. The persistence and concurrent-writer cases use temporary file-backed SQLite databases.
-- The API modules exercised by the suite reached **97.75% line**, **95.80% branch**, and **97.37% function** coverage.
+- `npm test` and `npm run test:coverage` passed 59 backend tests against PostgreSQL 18.7. The suite uses isolated PostgreSQL schemas, and the concurrency cases open independent pools.
+- The API modules exercised by the suite reached **97.00% line**, **94.59% branch**, and **97.06% function** coverage.
 - The suite verifies registration, password storage, JWT enforcement, role checks, search filters, unique event codes, booking price snapshots, persistence across reconnects, competing inventory writes, rollback on failed writes, cancellation ownership and timing, and exact seat restoration.
-- The typed catalog cases verify kind filtering, movie metadata, independent showtime inventory, and migration of existing bookings. The seed command inserted two accounts and twelve listings into a fresh database. A second run added zero accounts and zero listings. Seeding the earlier local database added six screenings.
+- The typed catalog cases verify kind filtering, movie metadata, independent showtime inventory, and a read-only SQLite import into PostgreSQL that preserves booking history and rejects an occupied destination.
 - The layout cases verify section prices and capacity, unique numbered seats across competing reservations, exact seat and section restoration, compatibility with quantity-only bookings, cancellation and rollback, and pagination for a one-million-seat listing.
 - Checkout cases cover server-priced quotes, ownership and listing scope, exact expiry, changed totals and event details, competing seat claims, concurrent confirmation, replay after cancellation or archive, cleanup, and rollback when redemption fails.
 - Payment hold cases verify exact inventory protection and release, a five-minute deadline, concurrent confirmation, a frozen amount after admin edits, persisted test payment details, and free reservations.
-- Compatibility cases reopen an existing SQLite database to verify release of unfinished legacy holds and retrieval of the original confirmed test payment details.
+- Compatibility cases use PostgreSQL to verify release of unfinished legacy holds and retrieval of the original confirmed test payment details.
 - A separate deterministic check ran 400 mixed booking, cancellation, and inventory and price edit operations to verify inventory totals and stable reservation selections.
 - The OAuth suite verifies the authorization URL and PKCE parameters, cookie binding, state, nonce, grant expiry and single use, verified email requirements, and safe handling of an existing account with the same email.
-- The compiled server passed API health, demo login, and listing checks. Node 24 reports an experimental warning when loading its built-in SQLite module.
+- PostgreSQL stores the migrated local records. SQLite is used by the one-time importer and its compatibility test.
 
 ## Browser
 
-`npm run test:e2e` passed 18 tests against a separately seeded API and a real Chromium browser.
+`npm run test:e2e` passed 18 tests against a separately seeded PostgreSQL schema and a real Chromium browser.
 
 - Registration, venue and price filtering, sign-out, and sign-in through the form.
 - Two-ticket booking, the displayed total, calendar file download, persisted history after reload, and cancellation.

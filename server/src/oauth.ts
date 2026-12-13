@@ -1,10 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import type { CookieOptions, Request } from 'express';
 import { emailInput, insertUser, issueSession, OAUTH_ONLY_PASSWORD } from './auth.ts';
 import type { User } from './auth.ts';
 import { writeTransaction } from './database.ts';
+import type { Database, Queryable } from './database.ts';
 import { ApiError, invalid } from './errors.ts';
 import { objectInput } from './input.ts';
 
@@ -50,57 +50,28 @@ function exchangeCookie(secure: boolean): CookieOptions {
   return { path: '/api/auth/oauth/exchange', secure, httpOnly: true, sameSite: 'strict' };
 }
 
-function createSchema(db: DatabaseSync) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS oauth_identities (
-      provider TEXT NOT NULL,
-      subject TEXT NOT NULL,
-      user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-      PRIMARY KEY (provider, subject)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS oauth_attempts (
-      browser_hash TEXT PRIMARY KEY,
-      provider TEXT NOT NULL,
-      state_hash TEXT NOT NULL,
-      nonce TEXT NOT NULL,
-      verifier TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS oauth_grants (
-      grant_hash TEXT PRIMARY KEY,
-      origin TEXT NOT NULL,
-      user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS oauth_attempts_expiration ON oauth_attempts (expires_at);
-    CREATE INDEX IF NOT EXISTS oauth_grants_expiration ON oauth_grants (expires_at);
-  `);
-}
-
-function resolveUser(db: DatabaseSync, providerId: string, identity: VerifiedIdentity) {
+async function resolveUser(tx: Queryable, providerId: string, identity: VerifiedIdentity) {
   if (!identity.subject || identity.subject.length > 255 || identity.emailVerified !== true) {
     throw new ApiError(401, 'OAUTH_IDENTITY_INVALID', 'Could not verify that account.');
   }
-  const existing = db.prepare(`
+  const { rows: [existing] } = await tx.query<User>(`
     SELECT users.id, users.name, users.email, users.role
     FROM oauth_identities JOIN users ON users.id = oauth_identities.user_id
-    WHERE provider = ? AND subject = ?
-  `).get(providerId, identity.subject) as User | undefined;
+    WHERE provider = $1 AND subject = $2
+  `, [providerId, identity.subject]);
   if (existing) return existing;
 
   const email = emailInput(identity.email);
   const name = (identity.name?.trim() || email).slice(0, 100);
   const user: User = { id: randomUUID(), name, email, role: 'user' };
   // insertUser rejects existing email addresses. Provider subject is the only link to an existing account.
-  insertUser(db, user, OAUTH_ONLY_PASSWORD);
-  db.prepare('INSERT INTO oauth_identities (provider, subject, user_id) VALUES (?, ?, ?)')
-    .run(providerId, identity.subject, user.id);
+  await insertUser(tx, user, OAUTH_ONLY_PASSWORD);
+  await tx.query('INSERT INTO oauth_identities (provider, subject, user_id) VALUES ($1, $2, $3)',
+    [providerId, identity.subject, user.id]);
   return user;
 }
 
-export function oauthRoutes(db: DatabaseSync, jwtSecret: string, now: () => Date, providers: readonly OAuthProvider[]) {
-  if (providers.length) createSchema(db);
-
+export function oauthRoutes(db: Database, jwtSecret: string, now: () => Date, providers: readonly OAuthProvider[]) {
   const router = Router();
   const providersById = new Map(providers.map((provider) => {
     const redirect = new URL(provider.redirectUri);
@@ -121,7 +92,7 @@ export function oauthRoutes(db: DatabaseSync, jwtSecret: string, now: () => Date
     next();
   });
 
-  router.get('/oauth/:provider', (request, response) => {
+  router.get('/oauth/:provider', async (request, response) => {
     const { provider, secure } = configuredProvider(request.params.provider);
     const browserToken = opaqueToken();
     const state = opaqueToken();
@@ -130,13 +101,13 @@ export function oauthRoutes(db: DatabaseSync, jwtSecret: string, now: () => Date
     const timestamp = now().getTime();
     const location = provider.authorizationUrl({ state, nonce, codeChallenge: digest(verifier) });
 
-    writeTransaction(db, () => {
-      db.prepare('DELETE FROM oauth_attempts WHERE expires_at <= ?').run(timestamp);
-      db.prepare('DELETE FROM oauth_grants WHERE expires_at <= ?').run(timestamp);
-      db.prepare(`
+    await writeTransaction(db, async (tx) => {
+      await tx.query('DELETE FROM oauth_attempts WHERE expires_at <= $1', [timestamp]);
+      await tx.query('DELETE FROM oauth_grants WHERE expires_at <= $1', [timestamp]);
+      await tx.query(`
         INSERT INTO oauth_attempts (browser_hash, provider, state_hash, nonce, verifier, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(digest(browserToken), provider.id, digest(state), nonce, verifier, timestamp + FLOW_LIFETIME);
+        VALUES ($1, $2, $3, $4, $5, $6)
+      `, [digest(browserToken), provider.id, digest(state), nonce, verifier, timestamp + FLOW_LIFETIME]);
     });
     response.cookie(FLOW_COOKIE, browserToken, { ...flowCookie(secure), maxAge: FLOW_LIFETIME });
     response.redirect(location);
@@ -146,14 +117,13 @@ export function oauthRoutes(db: DatabaseSync, jwtSecret: string, now: () => Date
     const { provider, origin, secure } = configuredProvider(request.params.provider);
     const state = tokenValue(request.query.state);
     const browserToken = readCookie(request, FLOW_COOKIE);
-    const attempt = state && browserToken && db.prepare(`
-      DELETE FROM oauth_attempts
-      WHERE browser_hash = ? AND provider = ? AND state_hash = ? AND expires_at > ?
-      RETURNING nonce, verifier
-    `).get(digest(browserToken), provider.id, digest(state), now().getTime()) as {
-      nonce: string;
-      verifier: string;
-    } | undefined;
+    const [attempt] = state && browserToken
+      ? (await db.query<{ nonce: string; verifier: string }>(`
+        DELETE FROM oauth_attempts
+        WHERE browser_hash = $1 AND provider = $2 AND state_hash = $3 AND expires_at > $4
+        RETURNING nonce, verifier
+      `, [digest(browserToken), provider.id, digest(state), now().getTime()])).rows
+      : [];
 
     if (!attempt) {
       response.redirect('/#oauth?error=failed');
@@ -177,10 +147,10 @@ export function oauthRoutes(db: DatabaseSync, jwtSecret: string, now: () => Date
         return;
       }
       const grant = opaqueToken();
-      writeTransaction(db, () => {
-        const user = resolveUser(db, provider.id, identity);
-        db.prepare('INSERT INTO oauth_grants (grant_hash, origin, user_id, expires_at) VALUES (?, ?, ?, ?)')
-          .run(digest(grant), origin, user.id, now().getTime() + EXCHANGE_LIFETIME);
+      await writeTransaction(db, async (tx) => {
+        const user = await resolveUser(tx, provider.id, identity);
+        await tx.query('INSERT INTO oauth_grants (grant_hash, origin, user_id, expires_at) VALUES ($1, $2, $3, $4)',
+          [digest(grant), origin, user.id, now().getTime() + EXCHANGE_LIFETIME]);
       });
       response.cookie(EXCHANGE_COOKIE, grant, { ...exchangeCookie(secure), maxAge: EXCHANGE_LIFETIME });
       response.redirect('/#oauth');
@@ -191,18 +161,25 @@ export function oauthRoutes(db: DatabaseSync, jwtSecret: string, now: () => Date
     }
   });
 
-  router.post('/oauth/exchange', (request, response) => {
+  router.post('/oauth/exchange', async (request, response) => {
     const origin = request.get('origin');
     if (!providers.length) throw new ApiError(404, 'OAUTH_PROVIDER_UNAVAILABLE', 'OAuth sign-in is unavailable.');
     if (!origin || !allowedOrigins.has(origin)) throw new ApiError(403, 'FORBIDDEN', 'Invalid sign-in origin.');
     if (!request.is('application/json')) invalid('Send a JSON request.');
     objectInput(request.body);
     const grantToken = readCookie(request, EXCHANGE_COOKIE);
-    const grant = grantToken && db.prepare(`
-      DELETE FROM oauth_grants WHERE grant_hash = ? AND origin = ? AND expires_at > ? RETURNING user_id
-    `).get(digest(grantToken), origin, now().getTime()) as { user_id: string } | undefined;
+    const [user] = grantToken
+      ? (await db.query<User>(`
+        WITH consumed AS (
+          DELETE FROM oauth_grants
+          WHERE grant_hash = $1 AND origin = $2 AND expires_at > $3
+          RETURNING user_id
+        )
+        SELECT users.id, users.name, users.email, users.role
+        FROM users JOIN consumed ON consumed.user_id = users.id
+      `, [digest(grantToken), origin, now().getTime()])).rows
+      : [];
     response.clearCookie(EXCHANGE_COOKIE, exchangeCookie(origin.startsWith('https:')));
-    const user = grant && db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(grant.user_id) as User | undefined;
     if (!user) throw new ApiError(401, 'OAUTH_SESSION_EXPIRED', 'Sign-in expired. Start again to continue.');
     response.json(issueSession(user, jwtSecret));
   });

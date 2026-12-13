@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Database, Queryable } from './database.ts';
 import { Router } from 'express';
 import type { RequestHandler } from 'express';
 import { attachBookingToQuote, confirmationId, readQuote, requireQuotedTotal, reviewQuote } from './checkout.ts';
@@ -49,52 +49,53 @@ function publicBooking(
   };
 }
 
-export function recordBooking(db: DatabaseSync, booking: BookingRow) {
-  db.prepare(`
+export async function recordBooking(db: Queryable, booking: BookingRow) {
+  await db.query(`
     INSERT INTO bookings (id, user_id, event_id, tickets, total_price_cents, booked_at, status, seat_allocation)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(booking.id, booking.user_id, booking.event_id, booking.tickets, booking.total_price_cents,
-    booking.booked_at, booking.status, booking.seat_allocation);
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  `, [booking.id, booking.user_id, booking.event_id, booking.tickets, booking.total_price_cents,
+    booking.booked_at, booking.status, booking.seat_allocation]);
 }
 
-function readPayment(db: DatabaseSync, id: string) {
-  return db.prepare(`
-    SELECT provider, method, amount_minor, payment_reference FROM payment_holds WHERE booking_id = ?
-  `).get(id) as PaymentRow | undefined;
+async function readPayment(db: Queryable, id: string): Promise<PaymentRow | undefined> {
+  const { rows: [payment] } = await db.query<PaymentRow>(`
+    SELECT provider, method, amount_minor, payment_reference FROM payment_holds WHERE booking_id = $1
+  `, [id]);
+  return payment;
 }
 
-export function readPublicBooking(db: DatabaseSync, id: string, event: ReturnType<typeof publicEvent>) {
-  const existing = db.prepare('SELECT * FROM bookings WHERE id = ?').get(id) as BookingRow;
-  return publicBooking(existing, event, readPayment(db, id));
+export async function readPublicBooking(db: Queryable, id: string, event: ReturnType<typeof publicEvent>) {
+  const { rows: [existing] } = await db.query<BookingRow>('SELECT * FROM bookings WHERE id = $1', [id]);
+  return publicBooking(existing, event, await readPayment(db, id));
 }
 
-export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{ id: string }> {
-  return (request, response) => {
+export function bookTickets(db: Database, now: () => Date): RequestHandler<{ id: string }> {
+  return async (request, response) => {
     const input = objectInput(request.body);
     const userId: string = response.locals.user.id;
     const quoteId = confirmationId(input);
     const legacyTickets = quoteId === undefined ? seatCount(input.tickets, 'Tickets') : undefined;
-    const result = writeInventory(db, now, (_current, timestamp) => {
-      const quote = quoteId === undefined ? undefined : readQuote(db, quoteId, userId, request.params.id);
-      const event = readEvent(db, request.params.id, Boolean(quote?.booking_id));
+    const result = await writeInventory(db, now, async (tx, _current, timestamp) => {
+      const quote = quoteId === undefined ? undefined : await readQuote(tx, quoteId, userId, request.params.id);
+      const event = await readEvent(tx, request.params.id, Boolean(quote?.booking_id));
       if (quote?.booking_id) {
         // Authenticated retries remain safe after a lost response, expiration, or cancellation.
         const updatedEvent = publicEvent(event);
-        return { status: 200, booking: readPublicBooking(db, quote.booking_id, updatedEvent), event: updatedEvent };
+        return { status: 200, booking: await readPublicBooking(tx, quote.booking_id, updatedEvent), event: updatedEvent };
       }
 
-      if (quote && db.prepare('SELECT 1 FROM payment_holds WHERE quote_id = ?').get(quote.id)) {
+      if (quote && (await tx.query('SELECT 1 FROM payment_holds WHERE quote_id = $1', [quote.id])).rows.length) {
         throw new ApiError(409, 'PAYMENT_REQUIRED', 'Complete payment through your payment hold.');
       }
       const quotedChoice = quote ? reviewQuote(quote, event, timestamp) : undefined;
       requireFutureEvent(event, timestamp);
       const tickets = quotedChoice?.tickets ?? legacyTickets!;
-      const plan = planLayout(db, event, tickets, quotedChoice ?? input);
+      const plan = await planLayout(tx, event, tickets, quotedChoice ?? input);
       const totalPrice = plan.priceCents * tickets;
       if (quote) requireQuotedTotal(quote, totalPrice);
 
       const id = randomUUID();
-      const allocation = reserveLayout(db, event, { bookingId: id }, tickets, plan);
+      const allocation = await reserveLayout(tx, event, { bookingId: id }, tickets, plan);
       const available = event.seats_available - tickets;
       const booking: BookingRow = {
         id,
@@ -106,9 +107,9 @@ export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{
         status: 'confirmed',
         seat_allocation: allocation,
       };
-      const updatedEvent = setEventAvailability(db, event, available);
-      recordBooking(db, booking);
-      if (quote) attachBookingToQuote(db, quote.id, booking.id);
+      const updatedEvent = await setEventAvailability(tx, event, available);
+      await recordBooking(tx, booking);
+      if (quote) await attachBookingToQuote(tx, quote.id, booking.id);
 
       return { status: 201, booking: publicBooking(booking, updatedEvent), event: updatedEvent };
     });
@@ -117,22 +118,22 @@ export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{
   };
 }
 
-function listBookings(db: DatabaseSync, userId: string) {
+async function listBookings(db: Queryable, userId: string) {
   type HistoryRow = EventRow & Pick<BookingRow, 'tickets' | 'total_price_cents' | 'booked_at' | 'status' | 'seat_allocation'> & PaymentRow & { booking_id: string };
-  const rows = db.prepare(`
+  const { rows } = await db.query<HistoryRow>(`
     SELECT events.*, bookings.id AS booking_id, bookings.tickets, bookings.total_price_cents,
       bookings.booked_at, bookings.status, bookings.seat_allocation,
       payment_holds.provider, payment_holds.method, payment_holds.amount_minor, payment_holds.payment_reference
     FROM bookings JOIN events ON events.id = bookings.event_id
       LEFT JOIN payment_holds ON payment_holds.booking_id = bookings.id
-    WHERE bookings.user_id = ? ORDER BY bookings.booked_at DESC, bookings.id
-  `).all(userId) as HistoryRow[];
+    WHERE bookings.user_id = $1 ORDER BY bookings.booked_at DESC, bookings.id
+  `, [userId]);
   return rows.map((row) => publicBooking({ ...row, id: row.booking_id, event_id: row.id }, publicEvent(row), row));
 }
 
-function cancelBooking(db: DatabaseSync, id: string, userId: string, now: () => Date) {
-  return writeInventory(db, now, (_current, timestamp) => {
-    const booking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(id) as BookingRow | undefined;
+function cancelBooking(db: Database, id: string, userId: string, now: () => Date) {
+  return writeInventory(db, now, async (tx, _current, timestamp) => {
+    const { rows: [booking] } = await tx.query<BookingRow>('SELECT * FROM bookings WHERE id = $1', [id]);
     if (!booking) throw new ApiError(404, 'BOOKING_NOT_FOUND', 'Booking not found.');
     if (booking.user_id !== userId) {
       throw new ApiError(403, 'FORBIDDEN', 'Only the person who booked these tickets can cancel them.');
@@ -141,23 +142,23 @@ function cancelBooking(db: DatabaseSync, id: string, userId: string, now: () => 
       throw new ApiError(409, 'BOOKING_ALREADY_CANCELLED', 'This booking was already cancelled.');
     }
 
-    const event = readEvent(db, booking.event_id, true);
+    const event = await readEvent(tx, booking.event_id, true);
     requireFutureEvent(event, timestamp);
     const available = event.seats_available + booking.tickets;
-    releaseLayout(db, event, { bookingId: booking.id }, booking.tickets, booking.seat_allocation);
-    db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(id);
-    const updatedEvent = setEventAvailability(db, event, available);
-    return { booking: publicBooking({ ...booking, status: 'cancelled' }, updatedEvent, readPayment(db, id)), event: updatedEvent };
+    await releaseLayout(tx, event, { bookingId: booking.id }, booking.tickets, booking.seat_allocation);
+    await tx.query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [id]);
+    const updatedEvent = await setEventAvailability(tx, event, available);
+    return { booking: publicBooking({ ...booking, status: 'cancelled' }, updatedEvent, await readPayment(tx, id)), event: updatedEvent };
   });
 }
 
-export function bookingRoutes(db: DatabaseSync, now: () => Date) {
+export function bookingRoutes(db: Database, now: () => Date) {
   const router = Router();
-  router.get('/me', (_request, response) => {
-    response.json({ bookings: listBookings(db, response.locals.user.id) });
+  router.get('/me', async (_request, response) => {
+    response.json({ bookings: await listBookings(db, response.locals.user.id) });
   });
-  router.post('/:id/cancel', (request, response) => {
-    response.json(cancelBooking(db, request.params.id, response.locals.user.id, now));
+  router.post('/:id/cancel', async (request, response) => {
+    response.json(await cancelBooking(db, request.params.id, response.locals.user.id, now));
   });
   return router;
 }

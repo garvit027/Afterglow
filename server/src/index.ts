@@ -8,8 +8,8 @@ import { createGoogleOAuth } from './google-oauth.ts';
 
 const { jwtSecret, host, port } = serverSettings();
 const googleOAuth = googleOAuthSettings();
-const db = openConfiguredDatabase();
 const oauthProviders = googleOAuth ? [createGoogleOAuth(googleOAuth)] : [];
+const db = await openConfiguredDatabase();
 const app = createApp({ db, jwtSecret, oauthProviders });
 
 const frontend = fileURLToPath(new URL('../../web/dist', import.meta.url));
@@ -31,12 +31,20 @@ const server = app.listen(port, host, () => {
 
 server.once('error', (error) => {
   console.error(error);
-  db.close();
   process.exitCode = 1;
+  closeDatabase();
 });
 
+function closeDatabase() {
+  if (db.ending) return;
+  void db.end().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
 function shutdown() {
-  server.close(() => db.close());
+  server.close(closeDatabase);
 }
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Queryable } from './database.ts';
 import { ApiError, invalid } from './errors.ts';
 import type { EventRow } from './events.ts';
 import { MAX_PRICE } from './input.ts';
@@ -14,28 +14,29 @@ const SECTIONS: Record<SectionId, { name: string; multiplier: number; descriptio
   balcony: { name: 'Balcony', multiplier: 115, description: 'Raised seating with a view of the stage.' },
 };
 
-function readSections(db: DatabaseSync, event: EventRow): SectionInventory {
-  const stored = db.prepare('SELECT floor, front, balcony FROM live_section_inventory WHERE event_id = ?')
-    .get(event.id) as SectionInventory | undefined;
+async function readSections(db: Queryable, event: EventRow): Promise<SectionInventory> {
+  const { rows: [stored] } = await db.query<SectionInventory>(
+    'SELECT floor, front, balcony FROM live_section_inventory WHERE event_id = $1', [event.id],
+  );
   if (stored) return stored;
   const floor = Math.ceil(event.seats_available / 2);
   const front = Math.ceil((event.seats_available - floor) / 2);
   return { floor, front, balcony: event.seats_available - floor - front };
 }
 
-export function writeSections(db: DatabaseSync, event: EventRow, inventory: SectionInventory) {
-  db.prepare(`
-    INSERT INTO live_section_inventory (event_id, floor, front, balcony) VALUES (?, ?, ?, ?)
+export async function writeSections(db: Queryable, event: EventRow, inventory: SectionInventory) {
+  await db.query(`
+    INSERT INTO live_section_inventory (event_id, floor, front, balcony) VALUES ($1, $2, $3, $4)
     ON CONFLICT (event_id) DO UPDATE SET floor = excluded.floor, front = excluded.front, balcony = excluded.balcony
-  `).run(event.id, inventory.floor, inventory.front, inventory.balcony);
+  `, [event.id, inventory.floor, inventory.front, inventory.balcony]);
 }
 
 function sectionPrice(event: EventRow, id: SectionId) {
   return Math.min(MAX_PRICE * 100, Math.round(event.ticket_price_cents * SECTIONS[id].multiplier / 100));
 }
 
-export function liveSections(db: DatabaseSync, event: EventRow) {
-  const inventory = readSections(db, event);
+export async function liveSections(db: Queryable, event: EventRow) {
+  const inventory = await readSections(db, event);
   return SECTION_ORDER.map((id) => ({
     id,
     name: SECTIONS[id].name,
@@ -56,8 +57,8 @@ function takeSections(inventory: SectionInventory, tickets: number, priority: re
   return taken;
 }
 
-export function planSectionReservation(db: DatabaseSync, event: EventRow, tickets: number, requestedSection: unknown) {
-  const inventory = readSections(db, event);
+export async function planSectionReservation(db: Queryable, event: EventRow, tickets: number, requestedSection: unknown) {
+  const inventory = await readSections(db, event);
   if (requestedSection === undefined) {
     const allocation = takeSections(inventory, tickets, DEFAULT_PRIORITY);
     return { allocation, inventory, priceCents: event.ticket_price_cents };
@@ -74,23 +75,23 @@ export function planSectionReservation(db: DatabaseSync, event: EventRow, ticket
   };
 }
 
-export function releaseSections(db: DatabaseSync, event: EventRow, tickets: number, allocation?: SectionInventory) {
-  const inventory = readSections(db, event);
+export async function releaseSections(db: Queryable, event: EventRow, tickets: number, allocation?: SectionInventory) {
+  const inventory = await readSections(db, event);
   if (allocation) {
     for (const id of SECTION_ORDER) inventory[id] += allocation[id];
   } else {
     inventory.floor += tickets;
   }
-  writeSections(db, event, inventory);
+  await writeSections(db, event, inventory);
 }
 
-export function resizeSections(db: DatabaseSync, event: EventRow, difference: number) {
+export async function resizeSections(db: Queryable, event: EventRow, difference: number) {
   if (difference > 0) {
     // New events split their initial capacity on first use. Later increases preserve existing section allocations.
-    releaseSections(db, event, difference);
+    await releaseSections(db, event, difference);
   } else if (difference < 0) {
-    const inventory = readSections(db, event);
+    const inventory = await readSections(db, event);
     takeSections(inventory, -difference, DEFAULT_PRIORITY);
-    writeSections(db, event, inventory);
+    await writeSections(db, event, inventory);
   }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Clock, CreditCard, FlaskConical, IndianRupee, Smartphone } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Clock, CreditCard, FlaskConical, Smartphone } from 'lucide-react';
 import type { PaymentHold, PaymentMethod } from './api';
 import { money, remaining, testPaymentAmount } from './format';
 import './payment.css';
@@ -12,7 +12,7 @@ interface PaymentStepProps {
   retry: boolean;
   error: string;
   onMethod: (method: PaymentMethod) => void;
-  onPay: (outcome?: 'success' | 'failure') => void;
+  onPay: (outcome: 'success' | 'failure') => void;
   onRetry: () => void;
   onCancel: () => void;
   onReturn: () => void;
@@ -43,9 +43,9 @@ export function PaymentStep({
   const active = status === 'held';
   const expired = active && seconds <= 0;
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  const canPay = active && !expired && !busy && !retry;
-  const hosted = hold.provider === 'razorpay';
+  const simulator = hold.provider === 'simulator';
   const free = hold.provider === 'free';
+  const canPay = active && (simulator || free) && !expired && !busy && !retry;
 
   useEffect(() => {
     if (!active) return;
@@ -86,7 +86,7 @@ export function PaymentStep({
             </p>
           ) : (
             <>
-              {!free && (
+              {simulator && (
                 <fieldset className="payment-methods" disabled={!canPay || methodLocked}>
                   <legend>Payment method</legend>
                   <div className="payment-method-grid">
@@ -101,9 +101,7 @@ export function PaymentStep({
                 </fieldset>
               )}
               <p className="payment-test-copy">
-                {hosted ? 'Use Razorpay test credentials in the hosted checkout. Real charge ₹0.'
-                  : free ? 'These tickets are free.'
-                    : 'Choose a simulated result to test this checkout. Real charge ₹0.'}
+                {free ? 'These tickets are free.' : 'Choose a simulated result to test this checkout. Real charge ₹0.'}
               </p>
             </>
           )}
@@ -116,10 +114,10 @@ export function PaymentStep({
             ) : (
               <>
                 <button type="button" className="text-button payment-cancel" onClick={onCancel} disabled={busy}>Cancel hold</button>
-                {hold.provider === 'simulator' && <button type="button" className="button button-outline" onClick={() => onPay('failure')} disabled={!canPay}>Simulate failed payment</button>}
+                {simulator && <button type="button" className="button button-outline" onClick={() => onPay('failure')} disabled={!canPay}>Simulate failed payment</button>}
                 <button type="button" className="button button-lime" onClick={() => onPay('success')} disabled={!canPay}>
-                  {busy ? 'Processing…' : hosted ? 'Open Razorpay Test Mode' : free ? 'Reserve free tickets' : 'Simulate successful payment'}
-                  {hosted ? <IndianRupee size={15} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
+                  {busy ? 'Processing…' : free ? 'Reserve free tickets' : 'Simulate successful payment'}
+                  <ArrowRight size={16} aria-hidden="true" />
                 </button>
               </>
             )}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactNode, Ref, RefObject } from 'react';
+import type { FormEvent, ReactNode, Ref } from 'react';
 import {
   ArrowRight, CalendarDays, Check, Clock, Eye, EyeOff, MapPin, Minus, Plus, Ticket, X,
 } from 'lucide-react';
@@ -9,7 +9,6 @@ import { LiveSectionMap, MovieSeatMap } from './BookingMaps';
 import { BookingReview } from './BookingReview';
 import { holdSeconds, PaymentStep } from './PaymentStep';
 import { forgetPaymentHold, rememberPaymentHold } from './paymentSession';
-import { openRazorpayTestCheckout } from './razorpayCheckout';
 import './checkout.css';
 import { catalogKinds, catalogModes, defaultKind } from './catalogModes';
 import {
@@ -27,14 +26,12 @@ interface ModalProps {
   wide?: boolean;
   className?: string;
   headingRef?: Ref<HTMLHeadingElement>;
-  dialogRef?: RefObject<HTMLDialogElement | null>;
   onClose: () => void;
   children: ReactNode;
 }
 
-export function Modal({ title, busy, wide, className, headingRef, dialogRef, onClose, children }: ModalProps) {
-  const localDialog = useRef<HTMLDialogElement>(null);
-  const dialog = dialogRef ?? localDialog;
+export function Modal({ title, busy, wide, className, headingRef, onClose, children }: ModalProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
   useEffect(() => {
@@ -50,7 +47,7 @@ export function Modal({ title, busy, wide, className, headingRef, dialogRef, onC
         }
       });
     };
-  }, [dialog]);
+  }, []);
 
   return (
     <dialog
@@ -277,7 +274,6 @@ export function BookDialog({
   const [retryPayment, setRetryPayment] = useState<PaymentConfirmation>();
   const [method, setMethod] = useState<PaymentMethod>(initialHold?.method ?? 'upi');
   const heading = useRef<HTMLHeadingElement>(null);
-  const checkoutDialog = useRef<HTMLDialogElement>(null);
   const step = hold ? 'payment' : quote ? 'review' : 'selection';
   const currentRequest = useRef<AbortController>(null);
   const layout = availability.layout;
@@ -456,7 +452,7 @@ export function BookDialog({
     }
   }
 
-  async function pay(outcome: 'success' | 'failure' = 'success') {
+  async function pay(outcome: 'success' | 'failure') {
     if (!hold || hold.status !== 'held' || busy || retryPayment || holdSeconds(hold.expiresAt) <= 0) return;
     setBusy(true);
     setError('');
@@ -465,38 +461,18 @@ export function BookDialog({
         await confirm(hold, { method: 'free', outcome: 'success' });
         return;
       }
+      if (hold.provider !== 'simulator') return;
       const { order } = await api.createPaymentOrder(token, hold.id, method);
-      if (order.provider !== hold.provider || order.amountMinor !== hold.amountMinor || order.currency !== hold.currency || order.method !== method) {
+      if (order.provider !== 'simulator' || order.amountMinor !== hold.amountMinor || order.currency !== hold.currency || order.method !== method) {
         throw new Error('The payment order does not match the held tickets.');
       }
       setHold((current) => current?.id === hold.id ? { ...current, method: order.method } : current);
-      if (order.provider === 'simulator') {
-        await confirm(hold, { method: order.method, outcome });
-        return;
-      }
-
-      const result = await openRazorpayTestCheckout(order, hold.expiresAt,
-        () => checkoutDialog.current?.close(),
-        () => {
-          const dialog = checkoutDialog.current;
-          if (dialog?.isConnected && !dialog.open) dialog.showModal();
-          heading.current?.focus({ preventScroll: true });
-        });
-      if (result.type === 'success') {
-        await confirm(hold, { method: order.method, ...result.proof });
-      } else if (result.type === 'failed') {
-        applyHold(await api.cancelPaymentHold(token, hold.id));
-        setError('Razorpay Test Mode declined the payment.');
-      } else if (result.type === 'expired') {
-        await refreshHold(hold.id);
-      } else {
-        setError('Razorpay checkout was closed. You can try again before the hold expires.');
-      }
+      await confirm(hold, { method: order.method, outcome });
     } catch (failure) {
       setError(onLoadError(failure));
       if (!(failure instanceof ApiError) || failure.status !== 401) {
         try { await refreshHold(hold.id); } catch {
-          // Preserve the order or gateway error.
+          // Preserve the order error.
         }
       }
     } finally {
@@ -566,7 +542,6 @@ export function BookDialog({
     <Modal
       title={hold ? 'Test payment' : quote ? 'Review booking' : 'Choose tickets'}
       headingRef={heading}
-      dialogRef={checkoutDialog}
       onClose={closeCheckout}
       busy={busy}
       className={hold ? 'booking-dialog booking-dialog-payment' : quote ? 'booking-dialog booking-dialog-review' : 'booking-dialog'}

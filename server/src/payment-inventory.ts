@@ -3,7 +3,9 @@ import { writeTransaction } from './database.ts';
 import { ApiError } from './errors.ts';
 import type { EventRow } from './events.ts';
 import { releaseLayout } from './layouts.ts';
-import type { PaymentMethod, PaymentProvider } from './payment-gateway.ts';
+
+export const paymentProviderNames = { free: 'free', simulator: 'simulator', razorpay: 'legacy' } as const;
+export type PaymentMethod = 'upi' | 'card';
 
 export type HoldStatus = 'held' | 'confirmed' | 'expired' | 'cancelled' | 'failed';
 export type HoldRow = {
@@ -14,7 +16,7 @@ export type HoldRow = {
   tickets: number;
   total_price_cents: number;
   amount_minor: number;
-  provider: PaymentProvider | 'free';
+  provider: keyof typeof paymentProviderNames;
   expires_at: string;
   status: HoldStatus;
   seat_allocation: string | null;
@@ -34,16 +36,25 @@ export function releasePaymentHold(db: DatabaseSync, hold: HoldToRelease, status
   db.prepare('UPDATE events SET seats_available = seats_available + ? WHERE id = ?').run(hold.tickets, hold.event_id);
 }
 
-function expireHeldStock(db: DatabaseSync, timestamp: string) {
-  const due = db.prepare(`
-    SELECT id, event_id, tickets, seat_allocation FROM payment_holds WHERE status = 'held' AND expires_at <= ?
-  `).all(timestamp) as HoldToRelease[];
-  for (const hold of due) releasePaymentHold(db, hold, 'expired');
+function releaseUnavailableStock(db: DatabaseSync, timestamp: string) {
+  const unavailable = db.prepare(`
+    SELECT id, event_id, tickets, seat_allocation, 'expired' AS next_status
+    FROM payment_holds WHERE status = 'held' AND expires_at <= ?
+    UNION ALL
+    SELECT id, event_id, tickets, seat_allocation, 'cancelled' AS next_status
+    FROM payment_holds WHERE status = 'held' AND provider = 'razorpay' AND expires_at > ?
+  `).all(timestamp, timestamp) as (HoldToRelease & { next_status: 'expired' | 'cancelled' })[];
+  for (const hold of unavailable) releasePaymentHold(db, hold, hold.next_status);
 }
 
 export function refreshPaymentAvailability(db: DatabaseSync, now: () => Date) {
-  const due = db.prepare("SELECT 1 FROM payment_holds WHERE status = 'held' AND expires_at <= ? LIMIT 1").get(now().toISOString());
-  if (due) writeTransaction(db, () => expireHeldStock(db, now().toISOString()));
+  const unavailable = db.prepare(`
+    SELECT 1 FROM payment_holds WHERE status = 'held' AND expires_at <= ?
+    UNION ALL
+    SELECT 1 FROM payment_holds WHERE status = 'held' AND provider = 'razorpay'
+    LIMIT 1
+  `).get(now().toISOString());
+  if (unavailable) writeTransaction(db, () => releaseUnavailableStock(db, now().toISOString()));
 }
 
 export function writeInventory<T>(db: DatabaseSync, now: () => Date, update: (current: Date, timestamp: string) => T): T {
@@ -51,7 +62,7 @@ export function writeInventory<T>(db: DatabaseSync, now: () => Date, update: (cu
   return writeTransaction(db, () => {
     const current = now();
     const timestamp = current.toISOString();
-    expireHeldStock(db, timestamp);
+    releaseUnavailableStock(db, timestamp);
     return update(current, timestamp);
   });
 }

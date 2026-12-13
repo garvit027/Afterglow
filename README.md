@@ -56,16 +56,7 @@ The sign-in dialog shows Google when the provider is configured. Google accounts
 
 ### Test UPI and card payments
 
-The default local gateway simulates UPI and card payments. Choose the method and approve or decline the test outcome. Checkout uses **₹85 per $1 as a fixed demo rate** to show the INR payment amount alongside the USD catalog total.
-
-To use Razorpay's hosted sandbox, generate a Test Mode key pair in the merchant dashboard, enable automatic capture for the test integration, and add the credentials to `server/.env`. Restart the API. The key ID must start with `rzp_test_`. Keep the secret in the server environment. [Razorpay Standard Checkout setup](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/)
-
-```dotenv
-RAZORPAY_KEY_ID=rzp_test_yourtestkey
-RAZORPAY_KEY_SECRET=your_test_secret
-```
-
-At hosted checkout, use `success@razorpay` or `failure@razorpay` for test UPI or select a card from Razorpay's published test card list. Razorpay requires an order total of at least ₹1. Afterglow verifies the callback and captured amount through the gateway. Late captures leave the hold expired. Use the Test Mode dashboard to inspect any late test transaction. [Razorpay test UPI and card details](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/#2-test-integration) · [Orders API](https://razorpay.com/docs/api/orders/create/)
+Afterglow simulates UPI and card payments locally. Choose a method, then simulate approval or decline. Checkout uses **₹85 per $1 as a fixed demo rate** to show the INR test amount alongside the USD catalog total. The real charge is ₹0.
 
 ### Run the services separately
 

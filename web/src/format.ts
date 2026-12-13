@@ -87,7 +87,9 @@ export function downloadReservation(booking: Booking) {
   const rows = details.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('\n');
   const archiveNotice = event.isDeleted ? '<p>The organiser has removed this listing from discovery.</p>' : '';
   const paymentNotice = payment
-    ? `Test payment through ${payment.provider === 'razorpay' ? 'Razorpay Test Mode' : 'the local simulator'}. Real charge ₹0.`
+    ? (payment.provider === 'simulator'
+      ? 'Test payment through the local simulator. Real charge ₹0.'
+      : 'Archived test payment. Real charge ₹0.')
     : 'Demo reservation. No payment was collected.';
   const content = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

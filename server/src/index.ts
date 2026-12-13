@@ -3,17 +3,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createApp } from './app.ts';
-import { googleOAuthSettings, openConfiguredDatabase, razorpaySettings, serverSettings } from './config.ts';
+import { googleOAuthSettings, openConfiguredDatabase, serverSettings } from './config.ts';
 import { createGoogleOAuth } from './google-oauth.ts';
-import { createRazorpayPaymentGateway, createSimulatedPaymentGateway } from './payment-gateway.ts';
 
 const { jwtSecret, host, port } = serverSettings();
 const googleOAuth = googleOAuthSettings();
-const razorpay = razorpaySettings();
 const db = openConfiguredDatabase();
 const oauthProviders = googleOAuth ? [createGoogleOAuth(googleOAuth)] : [];
-const paymentGateway = razorpay ? createRazorpayPaymentGateway(razorpay) : createSimulatedPaymentGateway();
-const app = createApp({ db, jwtSecret, oauthProviders, paymentGateway });
+const app = createApp({ db, jwtSecret, oauthProviders });
 
 const frontend = fileURLToPath(new URL('../../web/dist', import.meta.url));
 const index = join(frontend, 'index.html');

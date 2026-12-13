@@ -3,8 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import type { RequestHandler } from 'express';
 import { attachBookingToQuote, confirmationId, readQuote, requireQuotedTotal, reviewQuote } from './checkout.ts';
-import type { PaymentProvider } from './payment-gateway.ts';
-import { writeInventory } from './payment-inventory.ts';
+import { paymentProviderNames, writeInventory } from './payment-inventory.ts';
 import type { HoldRow } from './payment-inventory.ts';
 import { ApiError } from './errors.ts';
 import { publicEvent, readEvent, requireFutureEvent, setEventAvailability } from './events.ts';
@@ -27,7 +26,7 @@ type PaymentRow = Pick<HoldRow, 'provider' | 'method' | 'amount_minor' | 'paymen
 
 function publicPayment(row: PaymentRow | undefined) {
   if (!row?.method || !row.payment_reference || row.provider === 'free') return undefined;
-  return { provider: row.provider, method: row.method, amountMinor: row.amount_minor, currency: 'INR' as const, reference: row.payment_reference };
+  return { provider: paymentProviderNames[row.provider], method: row.method, amountMinor: row.amount_minor, currency: 'INR' as const, reference: row.payment_reference };
 }
 
 function publicBooking(
@@ -69,7 +68,7 @@ export function readPublicBooking(db: DatabaseSync, id: string, event: ReturnTyp
   return publicBooking(existing, event, readPayment(db, id));
 }
 
-export function bookTickets(db: DatabaseSync, now: () => Date, provider: PaymentProvider): RequestHandler<{ id: string }> {
+export function bookTickets(db: DatabaseSync, now: () => Date): RequestHandler<{ id: string }> {
   return (request, response) => {
     const input = objectInput(request.body);
     const userId: string = response.locals.user.id;
@@ -93,9 +92,6 @@ export function bookTickets(db: DatabaseSync, now: () => Date, provider: Payment
       const plan = planLayout(db, event, tickets, quotedChoice ?? input);
       const totalPrice = plan.priceCents * tickets;
       if (quote) requireQuotedTotal(quote, totalPrice);
-      if (provider === 'razorpay' && totalPrice > 0) {
-        throw new ApiError(409, 'PAYMENT_REQUIRED', 'Open checkout to pay for these tickets.');
-      }
 
       const id = randomUUID();
       const allocation = reserveLayout(db, event, { bookingId: id }, tickets, plan);

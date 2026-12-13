@@ -105,6 +105,8 @@ export function openDatabase(path: string) {
         ON payment_holds (event_id, user_id) WHERE status = 'held';
       CREATE INDEX IF NOT EXISTS active_payment_holds_by_expiration
         ON payment_holds (expires_at) WHERE status = 'held';
+      CREATE INDEX IF NOT EXISTS active_legacy_payment_holds
+        ON payment_holds (expires_at) WHERE status = 'held' AND provider = 'razorpay';
 
       CREATE TABLE IF NOT EXISTS live_section_inventory (
         event_id TEXT PRIMARY KEY REFERENCES events (id),

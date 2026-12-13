@@ -52,10 +52,10 @@ Starting payment sends the quote ID. The API checks the quote owner, event, dead
 ### Test payment and hold recovery
 
 - The hold freezes the reviewed USD total and its INR equivalent at a fixed test rate of ₹85 per $1. Payment orders use integer paise. Zero-price holds can be confirmed directly.
-- The default simulator supports UPI and card success and decline outcomes. A configured Razorpay Test Mode adapter creates an INR order for the selected method. Checkout opens the provider's hosted UI, and the API validates the signature against its stored order and confirms the captured amount, currency, and method with the gateway. Hosted checkout takes the test payment details. [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/)
-- Verified payment promotes the held allocation into a confirmed booking within one transaction. A retry returns that booking. My Bookings retains the test payment reference, method, and amount. A decline, cancellation, or expiry releases inventory once. Live sections return their ticket capacity and cinema maps reopen the exact seat ranges.
-- Inventory reads and writes process due holds so an expired hold cannot block a subsequent reservation. The browser can recover a hold after reload by looking up its identifier. For hosted orders, the API can recover a captured payment on an active hold by querying the stored order. A capture verified after expiry cannot consume inventory already released.
-- The direct booking API remains available with the simulator for assessment clients. Positive-price bookings use the payment flow when Razorpay is configured. A quote that started payment is fulfilled through its hold. On later quote creation, expired, unredeemed quotes are gradually removed after 24 hours.
+- The local simulator supports UPI and card approval and decline. The API binds a test order to its hold, selected method, and amount. Checkout collects only the method and simulated outcome.
+- A successful test payment promotes the held allocation into a confirmed booking within one transaction. A retry returns that booking. My Bookings retains the test payment reference, method, and amount. A decline, cancellation, or expiry releases inventory once. Live sections return their ticket capacity and cinema maps reopen the exact seat ranges.
+- Inventory reads and writes process due holds so an expired hold cannot block a subsequent reservation. The browser can recover a hold after reload by looking up its identifier. Records from the retired hosted checkout remain readable as legacy records, and any outstanding held tickets from that checkout return to inventory.
+- The direct booking API remains available for assessment clients. A quote that started payment is fulfilled through its hold. On later quote creation, expired, unredeemed quotes are gradually removed after 24 hours.
 
 ## Acceptance and verification
 

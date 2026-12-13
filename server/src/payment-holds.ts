@@ -10,9 +10,8 @@ import { publicEvent, readEvent, requireFutureEvent, setEventAvailability } from
 import { objectInput } from './input.ts';
 import { bookingSelection, planLayout, reserveLayout } from './layouts.ts';
 import { confirmHeldMovieSeats } from './movie-layout.ts';
-import type { GatewayPaymentProof, PaymentGateway, PaymentMethod, PaymentVerification, StoredPaymentOrder } from './payment-gateway.ts';
-import { refreshPaymentAvailability, releasePaymentHold, writeInventory } from './payment-inventory.ts';
-import type { HoldRow } from './payment-inventory.ts';
+import { paymentProviderNames, refreshPaymentAvailability, releasePaymentHold, writeInventory } from './payment-inventory.ts';
+import type { HoldRow, PaymentMethod } from './payment-inventory.ts';
 
 const HOLD_TIME_MS = 5 * 60 * 1000;
 const INR_PAISE_PER_US_CENT = 85;
@@ -39,7 +38,7 @@ function holdResponse(db: DatabaseSync, hold: HoldRow) {
       currency: CURRENCY,
       expiresAt: hold.expires_at,
       status: hold.status,
-      provider: hold.provider,
+      provider: paymentProviderNames[hold.provider],
       ...(hold.method ? { method: hold.method } : {}),
       ...(selection ? { selection } : {}),
       event,
@@ -53,9 +52,9 @@ function requireActive(hold: HoldRow) {
   if (hold.status !== 'held') throw new ApiError(409, 'HOLD_INACTIVE', 'This payment hold is no longer active.');
 }
 
-function requireProvider(hold: HoldRow, gateway: PaymentGateway) {
-  if (hold.provider !== gateway.provider) {
-    throw new ApiError(409, 'HOLD_INACTIVE', 'The payment method for this hold is no longer available.');
+function requireSimulator(hold: HoldRow) {
+  if (hold.provider !== 'simulator') {
+    throw new ApiError(409, 'HOLD_INACTIVE', 'This payment hold is no longer active.');
   }
 }
 
@@ -64,31 +63,13 @@ function paymentMethod(value: unknown): PaymentMethod {
   return value;
 }
 
-function storedOrder(hold: HoldRow): StoredPaymentOrder | undefined {
-  if (!hold.order_id || !hold.method) return undefined;
-  return { orderId: hold.order_id, method: hold.method, amount: hold.amount_minor, currency: CURRENCY };
-}
-
-function orderResponse(gateway: PaymentGateway, order: StoredPaymentOrder) {
-  return {
-    order: {
-      provider: gateway.provider,
-      orderId: order.orderId,
-      method: order.method,
-      amountMinor: order.amount,
-      currency: order.currency,
-      ...(gateway.keyId ? { keyId: gateway.keyId } : {}),
-    },
-  };
-}
-
-function requireOrderMethod(order: StoredPaymentOrder, method: PaymentMethod) {
-  if (order.method !== method) {
+function requireOrderMethod(chosen: PaymentMethod, requested: PaymentMethod) {
+  if (chosen !== requested) {
     throw new ApiError(409, 'PAYMENT_METHOD_CHANGED', 'Continue with the method chosen for this order.');
   }
 }
 
-export function createPaymentHold(db: DatabaseSync, now: () => Date, gateway: PaymentGateway): RequestHandler<{ id: string }> {
+export function createPaymentHold(db: DatabaseSync, now: () => Date): RequestHandler<{ id: string }> {
   return (request, response) => {
     const quoteId = confirmationId(objectInput(request.body));
     if (!quoteId) invalid('Review your tickets to create a payment hold.');
@@ -112,10 +93,7 @@ export function createPaymentHold(db: DatabaseSync, now: () => Date, gateway: Pa
       const total = plan.priceCents * choice.tickets;
       requireQuotedTotal(quote, total);
       const amount = total * INR_PAISE_PER_US_CENT;
-      const provider = total === 0 ? 'free' : gateway.provider;
-      if (provider === 'razorpay' && amount < 100) {
-        throw new ApiError(422, 'RAZORPAY_MINIMUM_TOTAL', 'Razorpay Test Mode requires an INR total of at least ₹1.');
-      }
+      const provider = total === 0 ? 'free' : 'simulator';
 
       const holdId = randomUUID();
       const deadline = new Date(current.getTime() + HOLD_TIME_MS).toISOString();
@@ -154,123 +132,67 @@ function finalizeHold(db: DatabaseSync, hold: HoldRow, timestamp: string, paymen
   return readHold(db, hold.id, hold.user_id);
 }
 
-function proofFor(hold: HoldRow, order: StoredPaymentOrder, input: Record<string, unknown>): GatewayPaymentProof {
-  if (input.method !== undefined || hold.provider === 'simulator') requireOrderMethod(order, paymentMethod(input.method));
-  if (hold.provider === 'simulator') {
-    if (input.outcome !== 'success' && input.outcome !== 'failure') invalid('Choose a test payment outcome.');
-    return { outcome: input.outcome };
-  }
-  if (input.outcome !== undefined) throw new ApiError(400, 'INVALID_PAYMENT_PROOF', 'Razorpay payment requires provider verification.');
-  return {
-    orderId: typeof input.razorpay_order_id === 'string' ? input.razorpay_order_id : undefined,
-    paymentId: typeof input.razorpay_payment_id === 'string' ? input.razorpay_payment_id : undefined,
-    signature: typeof input.razorpay_signature === 'string' ? input.razorpay_signature : undefined,
-  };
-}
-
-function applyVerification(db: DatabaseSync, hold: HoldRow, timestamp: string, verification: PaymentVerification) {
-  if (verification.status === 'captured') return finalizeHold(db, hold, timestamp, verification.paymentId);
-  if (verification.status === 'failed') releasePaymentHold(db, hold, 'failed');
-  return readHold(db, hold.id, hold.user_id);
-}
-
-export function paymentHoldRoutes(db: DatabaseSync, now: () => Date, gateway: PaymentGateway) {
+export function paymentHoldRoutes(db: DatabaseSync, now: () => Date) {
   const router = Router();
 
-  async function reconcile(id: string, userId: string) {
-    refreshPaymentAvailability(db, now);
-    const hold = readHold(db, id, userId);
-    const order = storedOrder(hold);
-    if (hold.status !== 'held' || hold.provider !== 'razorpay' || gateway.provider !== 'razorpay' || !order) return;
-    const verification = await gateway.reconcilePayment(order);
-    if (verification.status !== 'captured') return;
-    writeInventory(db, now, (_current, timestamp) => {
-      const current = readHold(db, id, userId);
-      if (current.status === 'held' && current.order_id === order.orderId) {
-        applyVerification(db, current, timestamp, verification);
-      }
-    });
-  }
-
-  router.get('/:id', async (request, response) => {
+  router.get('/:id', (request, response) => {
     const userId: string = response.locals.user.id;
-    await reconcile(request.params.id, userId);
     refreshPaymentAvailability(db, now);
     const body = readTransaction(db, () => holdResponse(db, readHold(db, request.params.id, userId)));
     response.json(body);
   });
 
-  router.post('/:id/order', async (request, response) => {
+  router.post('/:id/order', (request, response) => {
     const method = paymentMethod(objectInput(request.body).method);
     const userId: string = response.locals.user.id;
     const id = request.params.id;
-    const hold = writeInventory(db, now, () => {
-      const current = readHold(db, id, userId);
-      requireActive(current);
-      if (current.provider === 'free') invalid('These tickets do not require a payment order.');
-      requireProvider(current, gateway);
-      return current;
-    });
-
-    const existing = storedOrder(hold);
-    if (existing) {
-      requireOrderMethod(existing, method);
-      response.json(orderResponse(gateway, existing));
-      return;
-    }
-
-    const created = await gateway.createOrder({ receipt: id, amount: hold.amount_minor, currency: CURRENCY, method });
     const order = writeInventory(db, now, () => {
-      const current = readHold(db, id, userId);
-      requireActive(current);
-      const concurrent = storedOrder(current);
-      if (concurrent) {
-        requireOrderMethod(concurrent, method);
-        return concurrent;
-      }
-      db.prepare('UPDATE payment_holds SET method = ?, order_id = ? WHERE id = ?').run(method, created.id, id);
-      return { orderId: created.id, method, amount: current.amount_minor, currency: CURRENCY };
+      const hold = readHold(db, id, userId);
+      requireActive(hold);
+      if (hold.provider === 'free') invalid('These tickets do not require a payment order.');
+      requireSimulator(hold);
+
+      const orderId = hold.order_id ?? `sim_order_${hold.id}`;
+      if (hold.method) requireOrderMethod(hold.method, method);
+      else db.prepare('UPDATE payment_holds SET method = ?, order_id = ? WHERE id = ?').run(method, orderId, id);
+
+      return { provider: 'simulator' as const, orderId, method, amountMinor: hold.amount_minor, currency: CURRENCY };
     });
-    response.json(orderResponse(gateway, order));
+    response.json({ order });
   });
 
-  router.post('/:id/confirm', async (request, response) => {
+  router.post('/:id/confirm', (request, response) => {
     const input = objectInput(request.body);
     const userId: string = response.locals.user.id;
     const id = request.params.id;
-    const prepared = writeInventory(db, now, (_current, timestamp) => {
-      const hold = readHold(db, id, userId);
-      if (hold.status === 'confirmed' || hold.status === 'failed') return { reply: holdResponse(db, hold) };
-      requireActive(hold);
-      if (hold.provider === 'free') {
-        if (input.method !== 'free' || input.outcome !== 'success') invalid('Confirm the free reservation.');
-        return { reply: holdResponse(db, finalizeHold(db, hold, timestamp, null)) };
-      }
-      requireProvider(hold, gateway);
-      const order = storedOrder(hold);
-      if (!order) throw new ApiError(409, 'PAYMENT_ORDER_REQUIRED', 'Create a payment order before confirming.');
-      return { order, proof: proofFor(hold, order, input) };
-    });
-    if (prepared.reply) {
-      response.json(prepared.reply);
-      return;
-    }
-
-    const verification = await gateway.verifyPayment(prepared.order, prepared.proof);
     const body = writeInventory(db, now, (_current, timestamp) => {
       const hold = readHold(db, id, userId);
       if (hold.status === 'confirmed' || hold.status === 'failed') return holdResponse(db, hold);
       requireActive(hold);
-      if (hold.order_id !== prepared.order.orderId) throw new ApiError(409, 'PAYMENT_MISMATCH', 'This payment does not match your order.');
-      return holdResponse(db, applyVerification(db, hold, timestamp, verification));
+      if (hold.provider === 'free') {
+        if (input.method !== 'free' || input.outcome !== 'success') invalid('Confirm the free reservation.');
+        return holdResponse(db, finalizeHold(db, hold, timestamp, null));
+      }
+
+      requireSimulator(hold);
+      if (!hold.order_id || !hold.method) {
+        throw new ApiError(409, 'PAYMENT_ORDER_REQUIRED', 'Create a payment order before confirming.');
+      }
+      requireOrderMethod(hold.method, paymentMethod(input.method));
+      if (input.outcome !== 'success' && input.outcome !== 'failure') invalid('Choose a test payment outcome.');
+      if (input.outcome === 'failure') {
+        releasePaymentHold(db, hold, 'failed');
+        return holdResponse(db, readHold(db, id, userId));
+      }
+
+      return holdResponse(db, finalizeHold(db, hold, timestamp, `sim_pay_${hold.id}`));
     });
     response.json(body);
   });
 
-  router.post('/:id/cancel', async (request, response) => {
+  router.post('/:id/cancel', (request, response) => {
     const userId: string = response.locals.user.id;
     const id = request.params.id;
-    await reconcile(id, userId);
     const body = writeInventory(db, now, () => {
       const hold = readHold(db, id, userId);
       releasePaymentHold(db, hold, 'cancelled');

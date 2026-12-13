@@ -3,8 +3,6 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from './database.ts';
 import type { GoogleOAuthSettings } from './google-oauth.ts';
-import { requireTestKeys } from './payment-gateway.ts';
-import type { RazorpaySettings } from './payment-gateway.ts';
 
 export function openConfiguredDatabase() {
   const defaultPath = fileURLToPath(new URL('../data/afterglow.sqlite', import.meta.url));
@@ -38,14 +36,4 @@ export function googleOAuthSettings(env = process.env): GoogleOAuthSettings | un
     throw new Error('Set GOOGLE_REDIRECT_URI to the OAuth callback on your HTTPS app origin or local loopback origin.');
   }
   return { clientId, clientSecret, redirectUri };
-}
-
-export function razorpaySettings(env = process.env): RazorpaySettings | undefined {
-  const keyId = env.RAZORPAY_KEY_ID?.trim();
-  const keySecret = env.RAZORPAY_KEY_SECRET?.trim();
-  if (!keyId && !keySecret) return undefined;
-  if (!keyId || !keySecret) throw new Error('Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET together.');
-  const settings = { keyId, keySecret };
-  requireTestKeys(settings);
-  return settings;
 }

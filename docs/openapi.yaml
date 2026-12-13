@@ -526,8 +526,7 @@ paths:
         Direct reservations still accept a positive whole quantity, with an optional live section or
         exact cinema seats. Each supplied seat ID must be unique, exist for this screening, and
         correspond to one ticket. Direct reservations use the current price at booking time.
-        Use the payment hold API after a quote enters payment. With Razorpay configured, paid
-        listings require the payment route. The local simulator preserves direct assessment calls.
+        Use the payment hold API after a quote enters payment.
       requestBody:
         required: true
         content:
@@ -687,8 +686,6 @@ paths:
           $ref: '#/components/responses/PaymentConflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '422':
-          $ref: '#/components/responses/RazorpayMinimumTotal'
 
   /api/payment-holds/{id}:
     parameters:
@@ -697,7 +694,7 @@ paths:
       tags: [Payments]
       summary: Read or recover a payment hold
       operationId: getPaymentHold
-      description: A held Razorpay order can be reconciled through its provider status if the browser lost the callback.
+      description: Recover the current hold state after a reload or interrupted confirmation.
       responses:
         '200':
           $ref: '#/components/responses/PaymentHoldResult'
@@ -705,10 +702,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/PaymentNotFound'
-        '409':
-          $ref: '#/components/responses/PaymentConflict'
-        '502':
-          $ref: '#/components/responses/PaymentProviderError'
 
   /api/payment-holds/{id}/order:
     parameters:
@@ -730,7 +723,7 @@ paths:
                   $ref: '#/components/schemas/TestPaymentMethod'
       responses:
         '200':
-          description: Test provider order to open or simulate.
+          description: The simulator order for the selected method.
           content:
             application/json:
               schema:
@@ -749,22 +742,17 @@ paths:
           $ref: '#/components/responses/PaymentConflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '422':
-          $ref: '#/components/responses/RazorpayMinimumTotal'
-        '502':
-          $ref: '#/components/responses/PaymentProviderError'
 
   /api/payment-holds/{id}/confirm:
     parameters:
       - $ref: '#/components/parameters/PaymentHoldId'
     post:
       tags: [Payments]
-      summary: Verify a test payment and complete the reservation
+      summary: Record a test payment outcome and complete the reservation
       operationId: confirmTestPayment
       description: |
-        Captured Razorpay test payments require a verified checkout signature and matching provider
-        details. Simulator outcomes are accepted for simulator orders. A successful verification
-        before expiry confirms the booking once. Declined payments release their held inventory.
+        Approval of the stored simulator order before expiry confirms the booking once.
+        A simulated decline releases the held inventory. Free reservations skip the order step.
       requestBody:
         required: true
         content:
@@ -775,11 +763,7 @@ paths:
         '200':
           $ref: '#/components/responses/PaymentHoldResult'
         '400':
-          description: The test outcome or gateway proof failed validation.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+          $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -788,8 +772,6 @@ paths:
           $ref: '#/components/responses/PaymentConflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '502':
-          $ref: '#/components/responses/PaymentProviderError'
 
   /api/payment-holds/{id}/cancel:
     parameters:
@@ -806,10 +788,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/PaymentNotFound'
-        '409':
-          $ref: '#/components/responses/PaymentConflict'
-        '502':
-          $ref: '#/components/responses/PaymentProviderError'
 
   /api/bookings/me:
     get:
@@ -1025,19 +1003,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PaymentConflict:
-      description: The selection or quote changed, another hold is active, the hold ended, or payment verification requires another step.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    PaymentProviderError:
-      description: The test gateway returned an invalid response or was unreachable.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    RazorpayMinimumTotal:
-      description: The Razorpay test amount is below the provider's minimum of ₹1. Code RAZORPAY_MINIMUM_TOTAL.
+      description: The selection or quote changed, another hold is active, the hold ended, or the simulator order is missing or uses a different method.
       content:
         application/json:
           schema:
@@ -1438,7 +1404,7 @@ components:
           const: INR
         provider:
           type: string
-          enum: [simulator, razorpay, free]
+          enum: [simulator, legacy, free]
         expiresAt:
           $ref: '#/components/schemas/Timestamp'
           description: The earlier of five minutes after hold creation and the event start.
@@ -1456,13 +1422,13 @@ components:
       enum: [upi, card]
     TestPaymentProvider:
       type: string
-      enum: [simulator, razorpay]
+      enum: [simulator, legacy]
     TestPaymentOrder:
       type: object
       required: [provider, orderId, method, amountMinor, currency]
       properties:
         provider:
-          $ref: '#/components/schemas/TestPaymentProvider'
+          const: simulator
         orderId:
           type: string
         method:
@@ -1472,10 +1438,6 @@ components:
           minimum: 1
         currency:
           const: INR
-        keyId:
-          type: string
-          pattern: '^rzp_test_[A-Za-z0-9]+$'
-          description: Public key ID for hosted Razorpay checkout.
     TestPaymentConfirmation:
       oneOf:
         - type: object
@@ -1485,17 +1447,6 @@ components:
               $ref: '#/components/schemas/TestPaymentMethod'
             outcome:
               enum: [success, failure]
-        - type: object
-          required: [razorpay_order_id, razorpay_payment_id, razorpay_signature]
-          properties:
-            method:
-              $ref: '#/components/schemas/TestPaymentMethod'
-            razorpay_order_id:
-              type: string
-            razorpay_payment_id:
-              type: string
-            razorpay_signature:
-              type: string
         - type: object
           required: [method, outcome]
           properties:

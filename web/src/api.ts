@@ -74,7 +74,7 @@ export type BookingSelection =
   | { kind: 'movie'; seatIds: string[] };
 
 export type PaymentMethod = 'upi' | 'card';
-export type PaymentProvider = 'simulator' | 'razorpay';
+export type PaymentProvider = 'simulator' | 'legacy';
 
 export interface BookingPayment {
   provider: PaymentProvider;
@@ -123,24 +123,16 @@ export interface PaymentHoldResult {
 }
 
 export interface PaymentOrder {
-  provider: PaymentProvider;
+  provider: 'simulator';
   orderId: string;
   amountMinor: number;
   currency: 'INR';
   method: PaymentMethod;
-  keyId?: string;
-}
-
-export interface RazorpayProof {
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature: string;
 }
 
 export type PaymentConfirmation =
   | { method: PaymentMethod; outcome: 'success' | 'failure' }
-  | { method: 'free'; outcome: 'success' }
-  | ({ method: PaymentMethod } & RazorpayProof);
+  | { method: 'free'; outcome: 'success' };
 
 export interface Filters {
   q: string;

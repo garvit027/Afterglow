@@ -16,8 +16,6 @@ const options = {
     PORT: '4310',
     DATABASE_PATH: join(directory, 'afterglow.sqlite'),
     JWT_SECRET: randomBytes(32).toString('hex'),
-    RAZORPAY_KEY_ID: '',
-    RAZORPAY_KEY_SECRET: '',
     DEMO_USER_EMAIL: 'guest@afterglow.test',
     DEMO_USER_PASSWORD: 'AfterglowGuest123!',
     DEMO_ADMIN_EMAIL: 'admin@afterglow.test',

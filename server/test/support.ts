@@ -7,7 +7,6 @@ import type { TestContext } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { openDatabase } from '../src/database.ts';
 import { hashPassword } from '../src/auth.ts';
-import type { PaymentGateway } from '../src/payment-gateway.ts';
 
 export const TEST_SECRET = 'test-verification-key-at-least-32-characters';
 export const ADMIN_EMAIL = 'admin@example.com';
@@ -33,10 +32,7 @@ type RequestOptions = {
   rawBody?: string;
 };
 
-export async function fixture(
-  t: TestContext,
-  options: { databasePath?: string; when?: string; paymentGateway?: PaymentGateway } = {},
-) {
+export async function fixture(t: TestContext, options: { databasePath?: string; when?: string } = {}) {
   let currentTime = options.when ?? NOW;
   const db = openDatabase(options.databasePath ?? ':memory:');
   const admin = db.prepare('SELECT id FROM users WHERE email = ?').get(ADMIN_EMAIL);
@@ -44,7 +40,7 @@ export async function fixture(
     db.prepare('INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)')
       .run('7ae33a13-4879-4c83-911d-92a0a4f038f1', 'Admin', ADMIN_EMAIL, await hashPassword(ADMIN_PASSWORD), 'admin');
   }
-  const app = createApp({ db, jwtSecret: TEST_SECRET, now: () => new Date(currentTime), paymentGateway: options.paymentGateway });
+  const app = createApp({ db, jwtSecret: TEST_SECRET, now: () => new Date(currentTime) });
   const server = createServer(app).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
